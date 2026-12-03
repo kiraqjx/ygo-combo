@@ -10,7 +10,8 @@
     "build:deploy": "npm run assets:duel -- --superpre && npm run build && cp -R duel-assets dist/duel-assets",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
-    "assets:duel": "node scripts/fetch-duel-assets.mjs"
+    "assets:duel": "node scripts/fetch-duel-assets.mjs",
+    "assets:banlist": "node scripts/fetch-banlists.mjs"
   },
   "engines": {
     "node": ">=22.13"

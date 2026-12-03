@@ -3,6 +3,15 @@ import { computed, ref, watch } from 'vue'
 import type { CardData, DeckEntry, FrameType } from '@/types'
 import { uid } from '@/lib/infer'
 import { blankPlan, clonePlan, normalizePlan, type RateClause, type RatePlan } from '@/lib/rates'
+import {
+  DEFAULT_BANLIST_FORMAT,
+  banlistLabel,
+  isBanlistFormat,
+  limitTag,
+  type BanlistFormat,
+  type CardLimit,
+} from '@/lib/banlist'
+import { useBanlistStore } from '@/stores/banlist'
 
 export type DeckSection = 'main' | 'extra' | 'side'
 
@@ -50,7 +59,18 @@ export interface SavedDeck {
   starters: StarterGroup[]
   /** 启动率页面的配置：启动条件 + 抽滤效果 */
   plan: RatePlan
+  /** 构建时适用的禁卡表环境（TCG / OCG），老卡组缺省 OCG */
+  env: BanlistFormat
   updatedAt: number
+}
+
+/** 卡组里不符合当前禁卡表的一条：一张卡可能同时超出主 / 副卡组的合计张数 */
+export interface BanlistViolation {
+  id: number
+  name: string
+  count: number
+  limit: CardLimit
+  sections: DeckSection[]
 }
 
 interface StoredState {
@@ -90,7 +110,7 @@ function normalizeStarters(value: unknown): StarterGroup[] {
   return out
 }
 
-function blankDeck(name = DEFAULT_NAME): SavedDeck {
+function blankDeck(name = DEFAULT_NAME, env: BanlistFormat = DEFAULT_BANLIST_FORMAT): SavedDeck {
   return {
     id: uid(),
     name,
@@ -99,6 +119,7 @@ function blankDeck(name = DEFAULT_NAME): SavedDeck {
     side: [],
     starters: [],
     plan: blankPlan(),
+    env,
     updatedAt: Date.now(),
   }
 }
@@ -112,6 +133,7 @@ function normalizeDeck(raw: Partial<SavedDeck>, fallbackName = DEFAULT_NAME): Sa
     side: normalizeEntries(raw.side),
     starters: normalizeStarters(raw.starters),
     plan: normalizePlan(raw.plan),
+    env: isBanlistFormat(raw.env) ? raw.env : DEFAULT_BANLIST_FORMAT,
     updatedAt: Number(raw.updatedAt || Date.now()),
   }
 }
@@ -177,6 +199,18 @@ export const useDeckStore = defineStore('deck', () => {
     () => decks.value.find((deck) => deck.id === currentDeckId.value) || decks.value[0] || null,
   )
 
+  const banlist = useBanlistStore()
+
+  /** 当前卡组适用的禁卡表环境（可写，用于顶部切换） */
+  const env = computed<BanlistFormat>({
+    get: () => current.value?.env ?? DEFAULT_BANLIST_FORMAT,
+    set: (value: BanlistFormat) => {
+      if (!current.value || !isBanlistFormat(value) || current.value.env === value) return
+      current.value.env = value
+      touch()
+    },
+  })
+
   /** 当前卡组名称（可写，用于重命名） */
   const name = computed({
     get: () => current.value?.name ?? '',
@@ -218,6 +252,96 @@ export const useDeckStore = defineStore('deck', () => {
     return [...deck.main, ...deck.extra, ...deck.side].reduce((sum, entry) => sum + entry.count, 0)
   }
 
+  /* ---- 禁卡表 ---- */
+
+  /** 当前环境下这张卡允许放几张（禁卡表没载入时一律无限制） */
+  function limitOf(id: number): CardLimit {
+    return banlist.limitOf(id, env.value)
+  }
+
+  /** 搜索列表 / 卡组卡片上的角标；无限制返回 null */
+  function limitTagOf(id: number) {
+    if (!banlist.ready) return null
+    return limitTag(banlist.limitOf(id, env.value))
+  }
+
+  /** 三区合计后超过当前环境允许张数的卡 */
+  const violations = computed<BanlistViolation[]>(() => {
+    const deck = current.value
+    if (!deck || !banlist.ready) return []
+
+    const names = new Map<number, string>()
+    const sectionsOf = new Map<number, DeckSection[]>()
+    for (const section of DECK_SECTIONS) {
+      for (const entry of deck[section.id]) {
+        if (!names.has(entry.id)) names.set(entry.id, entry.name)
+        const hit = sectionsOf.get(entry.id)
+        if (!hit) sectionsOf.set(entry.id, [section.id])
+        else if (!hit.includes(section.id)) hit.push(section.id)
+      }
+    }
+
+    const out: BanlistViolation[] = []
+    for (const [id, count] of copyIndex.value) {
+      const limit = banlist.limitOf(id, deck.env)
+      if (count <= limit) continue
+      out.push({
+        id,
+        name: names.get(id) || `#${id}`,
+        count,
+        limit,
+        sections: sectionsOf.get(id) || [],
+      })
+    }
+    return out.sort((a, b) => a.limit - b.limit || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+  })
+
+  const violationIndex = computed(() => new Map(violations.value.map((item) => [item.id, item])))
+
+  function violationOf(id: number): BanlistViolation | undefined {
+    return violationIndex.value.get(id)
+  }
+
+  /**
+   * 把违规条目裁到当前环境允许的张数（禁卡整条删掉）。
+   * 按 主 → 额 → 副 的顺序保留，先放进来的区域优先留下。
+   */
+  function enforceBanlist(): DeckActionResult {
+    const deck = current.value
+    if (!deck) return { ok: false, message: '请先新建一套卡组' }
+    if (!banlist.ready) return { ok: false, message: '禁卡表还没载入，稍后再试' }
+    if (!violations.value.length) return { ok: true, message: '当前卡组没有违规卡片' }
+
+    let removed = 0
+    const kept = new Map<number, number>()
+    for (const section of DECK_SECTIONS) {
+      const list = deck[section.id]
+      for (let index = 0; index < list.length; ) {
+        const entry = list[index]
+        const room = Math.max(0, banlist.limitOf(entry.id, deck.env) - (kept.get(entry.id) || 0))
+        if (room <= 0) {
+          removed += entry.count
+          list.splice(index, 1)
+          continue
+        }
+        if (entry.count > room) {
+          removed += entry.count - room
+          entry.count = room
+        }
+        kept.set(entry.id, (kept.get(entry.id) || 0) + entry.count)
+        index += 1
+      }
+    }
+
+    if (removed) touch()
+    return {
+      ok: true,
+      message: removed
+        ? `已按 ${banlistLabel(deck.env)} 禁卡表移除 ${removed} 张违规卡片`
+        : '当前卡组没有违规卡片',
+    }
+  }
+
   function sectionLabel(section: DeckSection): string {
     return DECK_SECTIONS.find((item) => item.id === section)?.label || ''
   }
@@ -241,7 +365,8 @@ export const useDeckStore = defineStore('deck', () => {
   }
 
   function create(name?: string): SavedDeck {
-    const deck = blankDeck(uniqueName(name?.trim() || '未命名卡组'))
+    // 新卡组沿用当前正在编辑的环境（用户在 TCG 环境里新建，多半还是 TCG）
+    const deck = blankDeck(uniqueName(name?.trim() || '未命名卡组'), env.value)
     decks.value.unshift(deck)
     currentDeckId.value = deck.id
     return deck
@@ -258,6 +383,7 @@ export const useDeckStore = defineStore('deck', () => {
       side: source.side.map((entry) => ({ ...entry })),
       starters: source.starters.map((group) => ({ id: uid(), cards: [...group.cards] })),
       plan: clonePlan(source.plan),
+      env: source.env,
       updatedAt: Date.now(),
     }
     decks.value.unshift(copy)
@@ -271,7 +397,7 @@ export const useDeckStore = defineStore('deck', () => {
     if (index < 0) return
     decks.value.splice(index, 1)
     if (!decks.value.length) {
-      const deck = blankDeck()
+      const deck = blankDeck(DEFAULT_NAME, env.value)
       decks.value.push(deck)
       currentDeckId.value = deck.id
       return
@@ -307,8 +433,18 @@ export const useDeckStore = defineStore('deck', () => {
     const invalid = placementError(card, target)
     if (invalid) return { ok: false, message: invalid }
 
-    if (copiesOf(card.id) >= MAX_COPIES) {
-      return { ok: false, message: `${card.name} 最多只能放 ${MAX_COPIES} 张` }
+    const limit = limitOf(card.id)
+    if (limit === 0) {
+      return { ok: false, message: `${card.name} 在 ${banlistLabel(env.value)} 禁卡表中被禁止使用` }
+    }
+    if (copiesOf(card.id) >= limit) {
+      return {
+        ok: false,
+        message:
+          limit >= MAX_COPIES
+            ? `${card.name} 最多只能放 ${MAX_COPIES} 张`
+            : `${card.name} 在 ${banlistLabel(env.value)} 禁卡表中最多只能放 ${limit} 张`,
+      }
     }
     if (counts.value[target] >= DECK_LIMITS[target]) {
       return { ok: false, message: `${label}已满 ${DECK_LIMITS[target]} 张` }
@@ -635,12 +771,18 @@ export const useDeckStore = defineStore('deck', () => {
     currentDeckId,
     current,
     name,
+    env,
     lists,
     counts,
     total,
     copyIndex,
     copiesOf,
     totalOf,
+    limitOf,
+    limitTagOf,
+    violations,
+    violationOf,
+    enforceBanlist,
     select,
     create,
     duplicate,

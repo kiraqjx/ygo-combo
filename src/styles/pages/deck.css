@@ -945,3 +945,110 @@
     opacity: 1;
   }
 }
+
+/* ---------- 禁卡表（TCG / OCG） ---------- */
+
+.deck-env {
+  flex: none;
+}
+
+.deck-env button {
+  padding: 0 12px;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+
+.deck-banlist-chip {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-mute);
+}
+
+/* 违规汇总条：压在卡组区上方，不抢卡片本身的注意力 */
+.banlist-warning {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid rgba(194, 90, 90, 0.36);
+  border-radius: var(--radius);
+  background: rgba(194, 90, 90, 0.09);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.banlist-warning-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(194, 90, 90, 0.5);
+  border-radius: 50%;
+  color: var(--red);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.banlist-warning-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+}
+
+/* 检索列表里的禁限角标 */
+.deck-result-limit {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  opacity: 0.9;
+}
+
+.deck-result-limit.forbidden,
+.deck-limit.forbidden {
+  color: var(--red);
+}
+
+.deck-result-limit.limited,
+.deck-limit.limited {
+  color: var(--amber);
+}
+
+.deck-result-limit.semi,
+.deck-limit.semi {
+  color: var(--text-mute);
+}
+
+/* 禁卡：图变暗，仍然可以点开看效果（点击会被卡组 store 拦下） */
+.deck-result.is-banned img {
+  filter: grayscale(1) brightness(0.7);
+  opacity: 0.6;
+}
+
+.deck-result.is-banned .deck-result-name {
+  color: var(--text-mute);
+}
+
+/* 卡组卡片左上角的禁限角标（右下角是张数） */
+.deck-limit {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: rgba(10, 10, 16, 0.82);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.deck-card.is-illegal img {
+  border-color: rgba(194, 90, 90, 0.7);
+  box-shadow: 0 0 0 1px rgba(194, 90, 90, 0.35);
+}

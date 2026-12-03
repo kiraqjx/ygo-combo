@@ -8,6 +8,7 @@
 - `npm run build` — `vue-tsc -b && vite build`，产物在 `dist/`；纯静态站点，History 路由需服务端回退到 `index.html`。
 - `npm run preview` — 预览构建产物（同样带 `/pics` 代理）。
 - `npm run assets:duel` — 跑 `scripts/fetch-duel-assets.mjs` 拉取对局资源到 `duel-assets/`（ocgcore 官方 Lua 脚本、MyCard 先行服脚本、卡名 / 效果描述）。仓库里已经有一份，除非内核升级或要跟上先行卡才需要重跑；**重跑默认复用 `.cache/duel` 里的上游包**，要拉最新的加 `-- --refresh`（否则会以为更新了、其实还是旧脚本）。先行卡（MyCard 客户端已能打、KONAMI 还没发售）的脚本只从 `mycard/ygopro-scripts` 挑「不依赖 MyCard 私有辅助函数」的那些，其余跳过（见 README「数据来源」）。上游都还没写脚本的新卡，可把 `c<卡号>.lua` 放进 `duel-assets/scripts/local/`（优先于所有内置目录，`--refresh` 也不会删），或用 `--edopro=<任意本地目录>` / `--scripts-from=<tar.gz 或 zip 脚本包>` 让脚本自动扫描导入（只补上游没有的卡号、不覆盖 local 已有文件、仍按 aux 引用筛兼容性）。前者适合本地 EDOPro 安装目录，也适合 MC 超先行补丁解压出来的目录。`--superpre` 另外整批接超先行服（与 mycard.world 的 `#/superpre` 页面同一套接口）：能对上正式卡号的脚本改名进 `local/`，还没有正式密码的新卡按临时编号（`1013xxxxx` / `1002xxxxx`）进 `scripts/superpre/`，卡数据（包里的 `test-release.cdb`）合并进 `cards.json`，卡图落到 `pics/superpre/`，前端卡库条目生成 `duel-assets/superpre-cards.json`。
+- `npm run assets:banlist` — 跑 `scripts/fetch-banlists.mjs`，从 YGOPRODeck 拉 TCG / OCG 禁卡表并覆盖 `public/banlists.json`（约 10KB，产物入仓）。站点默认读这份快照，卡表更新后重跑一次；站内也能点环境按钮从远端刷新。
 - 仓库没有配置 lint 与测试框架（无 Vitest / ESLint 脚本），也没有单测可跑。新增测试前需先引入 runner 并补充 npm script。
 
 ## 架构概览
@@ -31,6 +32,18 @@ combo 工坊（`Combo` / `ComboLine` / `Timing` / `CardMove` 那套手工编排�
 `loadCardDatabase()` 下载 ygocdb 的 `cards.zip` → fflate 解压 → `normalizeCard()` 归一化成 `CardData`（含小写检索串 `blob`、`frame`、`kinds`）→ JSON 缓存进 IndexedDB（`ygo-infer` DB）。卡库不可用时 `remoteSearch()` 回退到 ygocdb 在线接口。`searchCards()` / `collectFacets()` 在内存里做筛选与聚合，`App.vue` 挂载时触发 `cardStore.init()`。
 
 卡库只有正式服数据，因此有两条补充路径：一是 `loadCardDatabase()` 末尾把 `duel-assets/superpre-cards.json`（超先行临时编号卡，`assets:duel --superpre` 生成）解析成 `CardData` 合并进 `library`（同号以主卡库为准，`registerSuperPreIds()` 登记的号卡图改走同源 `duel-assets/pics/superpre/`）；二是 `lib/customCards.ts` 手动录入（只写卡名、种类、可选卡号与效果文本），存 localStorage，并由 `stores/cards.ts` 与下载卡库合并成 `store.cards`（`library` 是下载库，`custom` 是本地库），检索、卡组、启动率都走合并后的列表。自定义卡没有卡图，`App.vue` 用捕获阶段的全局 `error` 监听把失败的 `<img>` 换成 `CARD_PLACEHOLDER`。
+
+### 禁卡表（`src/lib/banlist.ts` + `stores/banlist.ts` + `stores/deck.ts`）
+
+只支持 **TCG / OCG** 两个环境：Master Duel 没有可直接消费的公开接口（YGOPRODeck 的 `?banlist=md` 明确报错），所以不要加 `md` 档，除非先解决数据源与卡号映射。
+
+数据形状统一成「环境 → 卡号 → 允许张数」（0 禁止 / 1 限 1 / 2 限 2 / 缺省 3 无限制）。加载顺序：localStorage 缓存（`ygo-banlists-v1`，一周后后台静默刷新）→ `public/banlists.json` 快照（`npm run assets:banlist` 生成，按卡号，来自 YGOPRODeck 的 `banlist_info.ban_tcg / ban_ocg`）→ 远端直连（接口带 CORS `*`）。**数据没就绪时 `limitOf` 一律返回 3**：卡库 / 网络慢的时候宁可少拦，也不能把正常卡组锁死。
+
+环境记在每套卡组上（`SavedDeck.env`，老数据缺省 `ocg`；`create()` 沿用当前环境、`duplicate()` 复制），不改全局状态，避免卡组页与其它页对「当前环境」理解不一致。`deck.add()` 用 `limitOf` 拦「禁卡 0 张 / 限 1 / 限 2」，三区合计口径（`copyIndex`）；`deck.violations` 算出违规条目，`deck.enforceBanlist()` 按 主 → 额 → 副 裁到上限。
+
+ydk 导入（`replaceAll`）**不按禁卡表拒绝**，只提示并在界面标红：导入的构筑可能来自别的环境，整份拒绝比标出来更难用。自定义卡 / 超先行卡 / 卡表未收录的卡不在表里，按无限制处理，不要伪造状态。
+
+改判定规则或数据形状时同步 `GuideView` 的说明文案；`ygo-banlists-v1` 是缓存，**不要**加进 `siteData.ts` 的 `LOCAL_KEYS`。
 
 ### 文本推断（`src/lib/infer.ts`）
 

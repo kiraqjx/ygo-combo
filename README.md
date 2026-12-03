@@ -119,6 +119,12 @@ npm run assets:duel              # 复用 .cache 里已经下过的上游包
 npm run assets:duel -- --refresh # 忽略缓存，重新下载上游（想跟上刚出的新卡用这个）
 ```
 
+卡组构建的禁卡表默认读 `public/banlists.json`，卡表更新后重新生成一份即可（站内也能点环境按钮从远端更新）：
+
+```bash
+npm run assets:banlist   # 拉 YGOPRODeck 的 TCG / OCG 禁卡表，覆盖 public/banlists.json
+```
+
 纯静态站点。若部署到 Nginx 等服务器，请为 History 路由配置回退到 `index.html`：
 
 ```nginx
@@ -152,6 +158,7 @@ location /api/anthropic/ {
 - 卡牌数据：`https://ygocdb.com/api/v0/cards.zip`（中文卡库，约 2.4MB 压缩包）。首次打开时下载、解压并归一化，随后缓存到 IndexedDB，之后离线可用。
 - 卡图：`https://cdn.233.momobako.com/ygopro/pics/{id}.jpg`，失败时回退 YGOPRODeck 图源。
 - 卡库不可用时会自动退回 ygocdb 在线检索接口。
+- 禁卡表（TCG / OCG）：`https://db.ygoprodeck.com/api/v7/cardinfo.php?banlist={tcg|ocg}`，按卡号的 `ban_tcg` / `ban_ocg`（Forbidden / Limited / Semi-Limited）取限用张数。接口不允许 `banlist=md`，所以站内不提供 Master Duel 环境。构建期快照由 `npm run assets:banlist` 生成到 `public/banlists.json`；站点运行时优先用 localStorage 缓存，其次快照，过期可手动从远端刷新。
 - 对局脚本 / 描述：`duel-assets/`（`npm run assets:duel` 从 ocgcore 官方脚本、MyCard 先行服脚本与 ygopro 数据库拉取）。
 - 先行卡：MyCard 客户端已经能打、KONAMI 还没正式发售的卡，CardScripts 里没有脚本，`assets:duel` 会从 `mycard/ygopro-scripts` 补一份到 `duel-assets/scripts/mycard/`。
 - 这些脚本会用 `aux.AddXyzProcedure`、`aux.SelectFromOptions` 这类 EDOPro 公共脚本里没有的 MyCard 私有辅助函数。以前这类脚本只能整张跳过（硬塞进来会让卡注册失败、比没脚本更糟），现在补了一层兼容层：把 MyCard 的 `utility.lua` / `procedure.lua` 抄进来，并在两者之间插「快照 → 还原」脚本，保证 EDOPro 原有实现不被覆盖（MyCard 的 `utility.lua` 第一行是 `Auxiliary={}`，会清空整表）。顺序写死在 `src/lib/duel/scripts.ts` 的 `SUPER_PRE_HELPERS` 里，不要调整。

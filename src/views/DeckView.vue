@@ -19,14 +19,18 @@ import {
   isSmallWorldMonster,
   type PropertyMatch,
 } from '@/lib/smallWorld'
+import { BANLIST_FORMATS, banlistLabel, type BanlistFormat } from '@/lib/banlist'
+import { useBanlistStore } from '@/stores/banlist'
 import CardDetail from '@/components/CardDetail.vue'
 import CardPicker from '@/components/CardPicker.vue'
 
 const cards = useCardStore()
 const deck = useDeckStore()
+const banlist = useBanlistStore()
 
 onMounted(() => {
   void cards.init()
+  void banlist.load()
 })
 
 onUnmounted(() => {
@@ -42,6 +46,64 @@ const sections = computed(() =>
     used: deck.counts[section.id],
   })),
 )
+
+/* ---- 禁卡表环境 ---- */
+
+const envLabel = computed(() => banlistLabel(deck.env))
+
+/** 违规摘要：最多列 3 张，剩下的只报数量 */
+const violationSummary = computed(() => {
+  const list = deck.violations
+  if (!list.length) return ''
+  const parts = list
+    .slice(0, 3)
+    .map((item) =>
+      item.limit === 0 ? `${item.name}（禁止）` : `${item.name}（${item.count}/${item.limit}）`,
+    )
+  return parts.join('、') + (list.length > 3 ? ` 等 ${list.length} 张` : '')
+})
+
+function switchEnv(value: BanlistFormat) {
+  if (deck.env === value) return
+  deck.env = value
+  const count = deck.violations.length
+  toast(
+    count
+      ? `已切换到 ${banlistLabel(value)} 禁卡表：当前卡组有 ${count} 处违规`
+      : `已切换到 ${banlistLabel(value)} 禁卡表`,
+    count > 0,
+  )
+}
+
+function enforceBanlist() {
+  const outcome = deck.enforceBanlist()
+  toast(outcome.message, !outcome.ok)
+}
+
+const banlistRefreshing = ref(false)
+
+async function refreshBanlist() {
+  if (banlistRefreshing.value) return
+  banlistRefreshing.value = true
+  try {
+    await banlist.refresh()
+    toast(`禁卡表已更新（${banlist.updatedAt}）`)
+  } catch (error) {
+    toast(error instanceof Error ? error.message : '禁卡表更新失败，继续使用当前数据', true)
+  } finally {
+    banlistRefreshing.value = false
+  }
+}
+
+function onBanlistChip() {
+  // 首次加载还没结束就点，会跟 load() 抢同一个远端请求
+  if (banlistRefreshing.value || banlist.status === 'loading') return
+  if (banlist.status === 'error') {
+    void banlist.retry()
+    return
+  }
+  void refreshBanlist()
+}
 
 const emptyHints: Record<DeckSection, string> = {
   main: '主卡组还是空的，从右侧检索卡片并点击加入。',
@@ -260,10 +322,20 @@ async function onYdkFile(event: Event) {
 function confirmYdkImport() {
   if (!ydkTotal.value || ydkIssues.value.length) return
   const outcome = deck.replaceAll(ydkEntries.value)
-  toast(outcome.message, !outcome.ok)
-  if (!outcome.ok) return
+  if (!outcome.ok) {
+    toast(outcome.message, true)
+    return
+  }
   ydkModal.value = false
   ydkText.value = ''
+  // 禁卡表不阻塞导入（可能是别的环境导出的构筑），只提示并让界面标出来
+  const count = deck.violations.length
+  toast(
+    count
+      ? `${outcome.message}；其中 ${count} 处不符合 ${envLabel.value} 禁卡表`
+      : outcome.message,
+    count > 0,
+  )
 }
 
 /* ---- 小世界现象 ----
@@ -446,6 +518,13 @@ function changeCount(delta: 1 | -1) {
   if (selectedCount.value <= 0) return
   deck.remove(card.id, section)
   toast(`已从${sectionLabel(section)}移除：${card.name}`)
+}
+
+/** 卡组卡片的悬停提示：带上当前环境的禁限状态 */
+function cardTitle(entry: DeckEntry) {
+  const tag = deck.limitTagOf(entry.id)
+  const ban = tag ? ` · ${envLabel.value} ${tag.text}` : ''
+  return `${entry.name} ×${entry.count}${ban} · 左键查看效果，右键移除 1 张，拖动可换区域`
 }
 
 function removeOne(id: number, name: string, section: DeckSection) {
@@ -696,6 +775,35 @@ function refreshLibrary() {
         </span>
       </div>
       <div class="deck-toolbar-row">
+        <div class="seg deck-env" role="group" aria-label="禁卡表环境">
+          <button
+            v-for="item in BANLIST_FORMATS"
+            :key="item.id"
+            :class="{ on: deck.env === item.id }"
+            :title="`按 ${item.label} 禁卡表校验这套卡组`"
+            @click="switchEnv(item.id)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+        <button
+          class="btn sm ghost deck-banlist-chip"
+          :class="{ danger: banlist.status === 'error' }"
+          :title="
+            banlist.status === 'error'
+              ? `${banlist.error || '禁卡表不可用'} · 点击重试`
+              : `点击从 YGOPRODeck 更新禁卡表（当前数据 ${banlist.updatedAt || '未载入'}）`
+          "
+          :disabled="banlistRefreshing"
+          @click="onBanlistChip"
+        >
+          <template v-if="banlist.status === 'error'">禁卡表不可用</template>
+          <template v-else-if="banlistRefreshing">更新中…</template>
+          <template v-else-if="banlist.status === 'ready'">
+            {{ envLabel }} 禁卡表 · {{ banlist.updatedAt }}
+          </template>
+          <template v-else>禁卡表载入中…</template>
+        </button>
         <button class="btn sm ghost" title="粘贴或选择 ydk 导入（会覆盖当前卡组）" @click="openYdk">导入ydk</button>
         <button class="btn sm ghost" @click="exportYdk">导出ydk</button>
         <button
@@ -731,6 +839,14 @@ function refreshLibrary() {
       </div>
     </div>
 
+    <div v-if="deck.violations.length" class="banlist-warning">
+      <span class="banlist-warning-mark" aria-hidden="true">!</span>
+      <span class="banlist-warning-text">
+        {{ envLabel }} 禁卡表 · {{ deck.violations.length }} 处违规：{{ violationSummary }}
+      </span>
+      <button class="btn xs primary" @click="enforceBanlist">移除多出的张数</button>
+    </div>
+
     <div class="deck-layout">
       <div class="deck-main">
         <div
@@ -754,9 +870,12 @@ function refreshLibrary() {
               v-for="entry in s.entries"
               :key="entry.id"
               class="deck-card"
-              :class="{ 'is-dragging': draggedCard?.id === entry.id && draggedCard?.from === s.id }"
+              :class="{
+                'is-dragging': draggedCard?.id === entry.id && draggedCard?.from === s.id,
+                'is-illegal': !!deck.violationOf(entry.id),
+              }"
               draggable="true"
-              :title="`${entry.name} ×${entry.count} · 左键查看效果，右键移除 1 张，拖动可换区域`"
+              :title="cardTitle(entry)"
               @click="openCard(entry.id, s.id)"
               @contextmenu.prevent="onDeckCardMenu($event, entry.id, entry.name, s.id)"
               @dragstart="onCardDragStart($event, entry, s.id)"
@@ -764,6 +883,13 @@ function refreshLibrary() {
             >
               <img :src="cardImageUrl(entry.id)" :alt="entry.name" loading="lazy" />
               <span v-if="entry.count > 1" class="deck-count">×{{ entry.count }}</span>
+              <span
+                v-if="deck.limitTagOf(entry.id)"
+                class="deck-limit"
+                :class="deck.limitTagOf(entry.id)!.tone"
+              >
+                {{ deck.limitTagOf(entry.id)!.text }}
+              </span>
             </button>
           </div>
           <div v-else class="deck-empty">{{ emptyHints[s.id] }}</div>
@@ -817,12 +943,19 @@ function refreshLibrary() {
               v-for="c in result.items"
               :key="c.id"
               class="deck-result"
-              :class="{ 'is-custom': c.custom }"
+              :class="{ 'is-custom': c.custom, 'is-banned': deck.limitOf(c.id) === 0 }"
               :title="c.custom ? `${c.name} · 自定义卡 · 点击加入卡组` : `${c.name} · 点击加入卡组`"
               @click="addCard(c)"
             >
               <img :src="cardImageUrl(c.id)" :alt="c.name" loading="lazy" @click.stop="openCard(c.id)" />
               <span class="deck-result-name">{{ c.name }}</span>
+              <span
+                v-if="deck.limitTagOf(c.id)"
+                class="deck-result-limit"
+                :class="deck.limitTagOf(c.id)!.tone"
+              >
+                {{ deck.limitTagOf(c.id)!.text }}
+              </span>
               <span v-if="deck.copiesOf(c.id)" class="deck-result-count">{{ deck.copiesOf(c.id) }}</span>
               <span class="deck-result-plus">＋</span>
             </div>
@@ -1274,12 +1407,23 @@ function refreshLibrary() {
 
     <div v-if="selected" class="card-detail-layer" @click.self="closeCard">
       <CardDetail :card="selected" @close="closeCard">
-        <template v-if="selectedSection" #actions>
-          <span class="inline-note" style="margin-right: auto">
-            {{ selectedSectionLabel }} · 当前 {{ selectedCount }} 张
+        <template #actions>
+          <span
+            v-if="selected && deck.limitTagOf(selected.id)"
+            class="chip"
+            :class="deck.limitTagOf(selected.id)!.tone === 'forbidden' ? 'red' : 'amber'"
+          >
+            {{ envLabel }} · {{ deck.limitTagOf(selected.id)!.text }}
           </span>
-          <button class="btn sm ghost" :disabled="selectedCount === 0" @click="changeCount(-1)">−1</button>
-          <button class="btn sm primary" @click="changeCount(1)">＋1</button>
+          <template v-if="selectedSection">
+            <span class="inline-note" style="margin-right: auto">
+              {{ selectedSectionLabel }} · 当前 {{ selectedCount }} 张
+            </span>
+            <button class="btn sm ghost" :disabled="selectedCount === 0" @click="changeCount(-1)">
+              −1
+            </button>
+            <button class="btn sm primary" @click="changeCount(1)">＋1</button>
+          </template>
         </template>
       </CardDetail>
     </div>

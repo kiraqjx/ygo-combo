@@ -85,7 +85,10 @@ async function onFile(event: Event) {
             <span class="step-no">1</span>
             <div>
               <h3>构筑卡组</h3>
-              <p>检索卡牌或直接导入 .ydk，主卡组凑够 40~60 张。新卡 / 先行服卡搜不到时，用「自定义卡」手动录入。</p>
+              <p>
+                检索卡牌或直接导入 .ydk，主卡组凑够 40~60 张。新卡 / 先行服卡搜不到时，用「自定义卡」手动录入。
+                顶部可以切换 OCG / TCG 禁卡表，卡片上的「禁止 / 限1 / 限2」按当前环境标出，超出的张数会被拦下。
+              </p>
               <RouterLink class="step-link" to="/deck">卡组构建 →</RouterLink>
             </div>
           </li>
@@ -146,7 +149,7 @@ async function onFile(event: Event) {
           </div>
           <div class="nav-item">
             <RouterLink to="/deck">卡组构建</RouterLink>
-            <p>组卡、导入导出 .ydk、给自定义卡补卡图、导出竖版长图。</p>
+            <p>组卡、导入导出 .ydk、按 OCG / TCG 禁卡表校验、导出竖版长图。</p>
           </div>
           <div class="nav-item">
             <RouterLink to="/rates">启动率</RouterLink>
@@ -252,6 +255,21 @@ async function onFile(event: Event) {
           <div class="faq-item">
             <dt>搜不到某张新卡？</dt>
             <dd>卡库只有正式服数据。到「卡组构建」用「自定义卡」录入卡名、种类，可选填卡号与效果。</dd>
+          </div>
+          <div class="faq-item">
+            <dt>卡组里没超过 3 张，为什么提示「最多只能放 1 张」？</dt>
+            <dd>
+              主 / 额 / 副三个区合计受当前环境禁卡表约束：限 1 就只能放 1 张，禁止则不能加入。
+              顶部的 OCG / TCG 按钮切环境，已有卡组不会自动改，违规的会标红并给出「移除多出的张数」。
+            </dd>
+          </div>
+          <div class="faq-item">
+            <dt>禁卡表数据从哪来？准不准？</dt>
+            <dd>
+              YGOPRODeck 的 TCG / OCG 禁卡表。默认用站点内置快照（日期显示在环境按钮旁），
+              点它可以联网更新；更新失败会继续用旧数据。Master Duel 没有公开接口，暂不提供。
+              自定义卡与卡库未收录的卡不在表里，按无限制处理。
+            </dd>
           </div>
           <div class="faq-item">
             <dt>生成的 skill 包里怎么没有某张卡？</dt>

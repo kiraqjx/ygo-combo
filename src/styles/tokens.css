@@ -86,8 +86,18 @@
   --dur-2: 220ms;
   --dur-3: 420ms;
 
-  --display: "Cinzel", "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
-  --serif: "Cormorant Garamond", "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  /*
+   * 中文衬线只内置了 1300 余字的子集，集外字要落到系统字体：
+   * macOS 是 Songti SC，Windows 没有宋体族，以前会一路掉到通用 serif（= SimSun），
+   * 小字号下又细又糊。这里在通用 serif 前面补 Microsoft YaHei，Windows 至少能拿到
+   * 一台清晰的黑体，而不是发虚的宋体。
+   */
+  --display:
+    "Cinzel", "Noto Serif SC", "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC",
+    Georgia, "Microsoft YaHei", serif;
+  --serif:
+    "Cormorant Garamond", "Noto Serif SC", "Songti SC", "Source Han Serif SC",
+    "Noto Serif CJK SC", Georgia, "Microsoft YaHei", serif;
   --font:
     "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;

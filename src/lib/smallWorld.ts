@@ -55,3 +55,55 @@ export function exactOneMatch(a: CardData, b: CardData): PropertyMatch | null {
 export function formatMatch(match: PropertyMatch): string {
   return `${PROPERTY_LABELS[match.kind]}「${match.value}」`
 }
+
+/** 一段 A -> B -> C 里的中转怪兽 B */
+export interface SmallWorldBridge {
+  /** 从卡组选出、确认后里侧除外的怪兽 */
+  card: CardData
+  /** A 与 B 唯一相同的一项 */
+  from: PropertyMatch
+  /** B 与 C 唯一相同的一项 */
+  to: PropertyMatch
+}
+
+/** 一张能加入手卡的目标卡 C，以及走到它的全部中转 */
+export interface SmallWorldTarget {
+  card: CardData
+  bridges: SmallWorldBridge[]
+  /** C 与手卡的 A 同名：卡组里还要剩 1 张（合计至少 2 张） */
+  sameAsHand: boolean
+}
+
+/**
+ * 从手卡的 A 出发，枚举它能检索到的全部 C。
+ *
+ * `pool` 是主卡组里参与比较的怪兽，`copies` 是卡号 → 张数（A 与 C 同名时要用）。
+ * 同名怪兽五项全同，所以 A -> A、B -> B 天然不成立，不用额外排除。
+ */
+export function smallWorldTargets(
+  hand: CardData,
+  pool: readonly CardData[],
+  copies: ReadonlyMap<number, number>,
+): SmallWorldTarget[] {
+  const targets = new Map<number, SmallWorldTarget>()
+  for (const bridge of pool) {
+    const from = exactOneMatch(hand, bridge)
+    if (!from) continue
+    for (const card of pool) {
+      // B 与 C 不会是同一张：同名怪兽五项全同，凑不出「只有 1 项」
+      if (card.id === bridge.id) continue
+      const to = exactOneMatch(bridge, card)
+      if (!to) continue
+      const sameAsHand = card.id === hand.id
+      if (sameAsHand && (copies.get(card.id) ?? 0) < 2) continue
+      const existing = targets.get(card.id)
+      if (existing) existing.bridges.push({ card: bridge, from, to })
+      else targets.set(card.id, { card, bridges: [{ card: bridge, from, to }], sameAsHand })
+    }
+  }
+  const list = [...targets.values()]
+  for (const target of list) {
+    target.bridges.sort((a, b) => a.card.name.localeCompare(b.card.name, 'zh-Hans-CN'))
+  }
+  return list.sort((a, b) => a.card.name.localeCompare(b.card.name, 'zh-Hans-CN'))
+}

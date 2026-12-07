@@ -47,9 +47,9 @@
     var(--bg);
 }
 
+/* 颗粒层在浅色主题下不再用 mix-blend-mode（见 base.css 的说明），只把透明度压到很浅 */
 [data-theme="light"] body::after {
-  opacity: 0.34;
-  mix-blend-mode: multiply;
+  opacity: 0.05;
 }
 
 [data-theme="light"] .site-header {

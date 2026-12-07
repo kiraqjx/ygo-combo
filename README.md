@@ -192,7 +192,7 @@ src/
     search.ts       # 检索与筛选
     rates.ts        # 起手 / 启动率计算（+ ratesWorker.ts）
     ratesPoster.ts  # 启动率长图（启动组 / 抽滤 pp / 废件 / 手坑）
-    smallWorld.ts   # 小世界现象的两卡比较路径
+    smallWorld.ts   # 小世界现象：手卡 A → 中转 B → 目标 C 的检索路径
     deckPoster.ts   # 卡组竖版长图
     replayPoster.ts # 录像展开链长图
     flowPoster.ts   # 卡组检索网络图

@@ -374,8 +374,6 @@
 }
 
 .foot-inner {
-  max-width: 1520px;
-  margin: 0 auto;
   display: flex;
   gap: 16px;
   justify-content: space-between;

@@ -7,9 +7,7 @@
 
 .home {
   position: relative;
-  max-width: 1520px;
-  margin: 0 auto;
-  padding: 30px 24px 76px;
+  padding: 30px clamp(16px, 1.8vw, 40px) 76px;
   overflow: hidden;
   --home-cyan: #d9b96a;
   --home-violet: #b8933f;

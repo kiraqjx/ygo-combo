@@ -41,15 +41,21 @@ body::before {
     var(--bg);
 }
 
-/* 颗粒：极轻的一层，只为消掉大面积渐变的色带，肉眼不该看见噪点 */
+/*
+ * 颗粒：极轻的一层，只为消掉大面积渐变的色带，肉眼不该看见噪点。
+ *
+ * 这里**不要**用 mix-blend-mode（以前是 overlay / 浅色主题的 multiply）：
+ * 全屏混合层会把整个 body 拉成一个合成组，组内所有文字在 Windows 上会退成
+ * 灰度抗锯齿（ClearType 失效），小字号直接糊掉；macOS 本来就用灰度抗锯齿，
+ * 所以在 Mac 上看不出问题。改成普通叠加、把透明度压得更低即可。
+ */
 body::after {
   content: "";
   position: fixed;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  opacity: 0.035;
-  mix-blend-mode: overlay;
+  opacity: 0.03;
   background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='160'%20height='160'%3E%3Cfilter%20id='n'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.85'%20numOctaves='3'%20stitchTiles='stitch'/%3E%3CfeColorMatrix%20type='saturate'%20values='0'/%3E%3C/filter%3E%3Crect%20width='160'%20height='160'%20filter='url(%23n)'/%3E%3C/svg%3E");
   background-size: 160px 160px;
 }
@@ -196,10 +202,12 @@ progress {
   opacity: 0.55;
 }
 
+/*
+ * 宽度跟着视口走：以前固定 max-width: 1520px + 居中，在 1920 / 2K / 4K 屏上
+ * 会留出两条很宽的空带（加上背景暗角，看起来像两侧被切掉了）。
+ */
 .header-inner {
-  max-width: 1520px;
-  margin: 0 auto;
-  padding: 0 28px;
+  padding: 0 clamp(16px, 1.8vw, 40px);
   height: 64px;
   display: flex;
   align-items: center;
@@ -279,9 +287,7 @@ progress {
 }
 
 .page {
-  max-width: 1520px;
-  margin: 0 auto;
-  padding: 34px 28px 96px;
+  padding: 34px clamp(16px, 1.8vw, 44px) 96px;
 }
 
 .page-narrow {

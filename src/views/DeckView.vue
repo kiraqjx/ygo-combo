@@ -3,7 +3,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { CardData, DeckEntry, FrameType } from '@/types'
 import { blankCustomDraft, type CustomCardDraft, type CustomExtraKind } from '@/lib/customCards'
 import { useCardStore } from '@/stores/cards'
-import { DECK_SECTIONS, MAX_STARTER_CARDS, useDeckStore, type DeckSection } from '@/stores/deck'
+import {
+  DECK_SECTIONS,
+  MAX_STARTER_CARDS,
+  isExtraDeckCard,
+  useDeckStore,
+  type DeckSection,
+} from '@/stores/deck'
 import { createFilters, searchCards } from '@/lib/search'
 import { cardImageUrl } from '@/lib/cardDb'
 import { downloadText, toast } from '@/lib/toast'
@@ -13,12 +19,7 @@ import { groupYdkCards, parseYdk, toYdk } from '@/lib/ydk'
 import { renderDeckPoster } from '@/lib/deckPoster'
 import { downloadBlob } from '@/lib/download'
 import { copyImageToClipboard } from '@/lib/clipboard'
-import {
-  exactOneMatch,
-  formatMatch,
-  isSmallWorldMonster,
-  type PropertyMatch,
-} from '@/lib/smallWorld'
+import { formatMatch, isSmallWorldMonster, smallWorldTargets } from '@/lib/smallWorld'
 import { BANLIST_FORMATS, banlistLabel, type BanlistFormat } from '@/lib/banlist'
 import { useBanlistStore } from '@/stores/banlist'
 import CardDetail from '@/components/CardDetail.vue'
@@ -39,11 +40,73 @@ onUnmounted(() => {
 
 /* ---------------- 卡组编辑 ---------------- */
 
+type KindTone =
+  | 'monster'
+  | 'spell'
+  | 'trap'
+  | 'extra'
+  | 'fusion'
+  | 'synchro'
+  | 'xyz'
+  | 'link'
+  | 'other'
+
+/** 额外卡组怪兽的召唤法，也是额外卡组的分类顺序 */
+const EXTRA_KIND_ORDER = ['融合', '同调', '超量', '连接']
+
+/** 额外卡种 → 配色标记（沿用卡框色：融合紫、同调白、超量黑、连接蓝） */
+const EXTRA_KIND_TONES: Record<string, KindTone> = {
+  融合: 'fusion',
+  同调: 'synchro',
+  超量: 'xyz',
+  连接: 'link',
+}
+
+interface KindStat {
+  key: string
+  label: string
+  count: number
+  tone: KindTone
+}
+
+/**
+ * 区域内的卡种分布：主 / 副卡组数怪兽 / 魔法 / 陷阱（副卡组还能放额外怪兽，单列一档），
+ * 额外卡组按融合 / 同调 / 超量 / 连接拆开。卡库没收录的卡查不到卡种，先不计入。
+ */
+function sectionKinds(section: DeckSection): KindStat[] {
+  const tally = new Map<string, KindStat>()
+  const bump = (key: string, label: string, tone: KindTone, count: number) => {
+    const hit = tally.get(key)
+    if (hit) hit.count += count
+    else tally.set(key, { key, label, count, tone })
+  }
+
+  for (const entry of deck.lists[section]) {
+    const card = cards.getCard(entry.id)
+    if (!card) continue
+    if (card.frame === 'spell') bump('spell', '魔法', 'spell', entry.count)
+    else if (card.frame === 'trap') bump('trap', '陷阱', 'trap', entry.count)
+    else if (section === 'extra') {
+      const kind = EXTRA_KIND_ORDER.find((item) => card.kinds.includes(item))
+      if (kind) bump(kind, kind, EXTRA_KIND_TONES[kind], entry.count)
+      else bump('other', '其他', 'other', entry.count)
+    } else if (isExtraDeckCard(card)) bump('extra', '额外', 'extra', entry.count)
+    else bump('monster', '怪兽', 'monster', entry.count)
+  }
+
+  const order = section === 'extra' ? [...EXTRA_KIND_ORDER, 'other'] : ['monster', 'spell', 'trap', 'extra']
+  return order.flatMap((key) => {
+    const hit = tally.get(key)
+    return hit ? [hit] : []
+  })
+}
+
 const sections = computed(() =>
   DECK_SECTIONS.map((section) => ({
     ...section,
     entries: deck.lists[section.id],
     used: deck.counts[section.id],
+    kinds: sectionKinds(section.id),
   })),
 )
 
@@ -339,12 +402,13 @@ function confirmYdkImport() {
 }
 
 /* ---- 小世界现象 ----
-   展示手卡 A → 从卡组选「种族·属性·等级·攻击力·守备力中只有 1 项与 A 相同」的 B 确认，
-   把 A 里侧除外 → 再把「只有 1 项与 B 相同」的 C 从卡组加入手卡，把 B 里侧除外。 */
+   展示手卡怪兽 A（留在手卡）→ 从卡组选「种族·属性·等级·攻击力·守备力中只有 1 项与 A 相同」的 B 里侧除外
+   → 再把「只有 1 项与 B 相同」的 C 从卡组加入手卡。查询方式：先选手卡的 A，再列它能检索到的 C。 */
 
 const swModal = ref(false)
-const swKeyword = ref('')
-const swLimit = ref(150)
+/** 正在查询的手卡怪兽（A）卡号，null 表示还没选 */
+const swHandId = ref<number | null>(null)
+const swHandQuery = ref('')
 
 /** 主卡组里可作为展示 / 确认 / 加入手卡对象的怪兽 */
 const swMonsters = computed(() =>
@@ -353,72 +417,59 @@ const swMonsters = computed(() =>
     .filter((item): item is { entry: DeckEntry; card: CardData } => isSmallWorldMonster(item.card)),
 )
 
-interface SmallWorldLine {
-  key: string
-  /** A：展示的手卡怪兽，处理后里侧除外 */
-  hand: CardData
-  /** B：从卡组选出的怪兽，确认后里侧除外 */
-  bridge: CardData
-  /** C：从卡组加入手卡的怪兽 */
-  gained: CardData
-  /** A 与 B 唯一相同的那一项 */
-  hb: PropertyMatch
-  /** B 与 C 唯一相同的那一项 */
-  bg: PropertyMatch
-}
-
-/** 枚举卡组里所有 A -> B -> C 线路 */
-const swLines = computed<SmallWorldLine[]>(() => {
-  const pool = swMonsters.value.map((item) => item.card)
-  const copies = new Map<number, number>()
-  for (const item of swMonsters.value) copies.set(item.card.id, item.entry.count)
-
-  const lines: SmallWorldLine[] = []
-  for (const bridge of pool) {
-    const linked = pool
-      .filter((card) => card.id !== bridge.id)
-      .map((card) => ({ card, match: exactOneMatch(bridge, card) }))
-      .filter((item): item is { card: CardData; match: PropertyMatch } => item.match !== null)
-
-    for (const hand of linked) {
-      for (const gained of linked) {
-        // A 与 C 同名（A -> B -> A）：需要卡组里至少 2 张，1 张在手卡、另 1 张仍在卡组
-        if (hand.card.id === gained.card.id && (copies.get(hand.card.id) || 0) < 2) continue
-        lines.push({
-          key: `${hand.card.id}-${bridge.id}-${gained.card.id}`,
-          hand: hand.card,
-          bridge,
-          gained: gained.card,
-          hb: hand.match,
-          bg: gained.match,
-        })
-      }
-    }
-  }
-  return lines.sort(
-    (a, b) =>
-      a.bridge.name.localeCompare(b.bridge.name, 'zh-Hans-CN') ||
-      a.hand.name.localeCompare(b.hand.name, 'zh-Hans-CN') ||
-      a.gained.name.localeCompare(b.gained.name, 'zh-Hans-CN'),
-  )
+/** 卡号 → 主卡组张数（同名线路要判断卡组里还剩几张） */
+const swCopies = computed(() => {
+  const map = new Map<number, number>()
+  for (const entry of deck.lists.main) map.set(entry.id, entry.count)
+  return map
 })
 
-const swFiltered = computed(() => {
-  const keyword = swKeyword.value.trim().toLowerCase()
-  if (!keyword) return swLines.value
-  return swLines.value.filter((line) =>
-    `${line.hand.name} ${line.bridge.name} ${line.gained.name}`.toLowerCase().includes(keyword),
-  )
+const swPool = computed(() => swMonsters.value.map((item) => item.card))
+
+/** 手卡候选 + 每张能检索到多少种目标，一次算完（卡组规模小，几十张也就几万次比较） */
+const swOptions = computed(() =>
+  swMonsters.value
+    .map((item) => ({
+      entry: item.entry,
+      card: item.card,
+      targets: smallWorldTargets(item.card, swPool.value, swCopies.value),
+    }))
+    .sort((a, b) => a.card.name.localeCompare(b.card.name, 'zh-Hans-CN')),
+)
+
+const swHandFiltered = computed(() => {
+  const tokens = swHandQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return swOptions.value
+  return swOptions.value.filter((item) => {
+    const lane = `${item.card.name} ${item.card.id} ${item.card.enName ?? ''} ${item.card.jpName ?? ''} ${item.card.blob}`.toLowerCase()
+    return tokens.every((token) => lane.includes(token))
+  })
 })
 
-watch(swKeyword, () => {
-  swLimit.value = 150
-})
+const swSelected = computed(
+  () => swOptions.value.find((item) => item.card.id === swHandId.value) ?? null,
+)
+
+const swTargetCount = computed(() => swSelected.value?.targets.length ?? 0)
+const swRouteCount = computed(() =>
+  swSelected.value ? swSelected.value.targets.reduce((sum, item) => sum + item.bridges.length, 0) : 0,
+)
 
 function openSmallWorld() {
-  swKeyword.value = ''
-  swLimit.value = 150
+  swHandQuery.value = ''
+  // 卡组改过之后原来选中的卡可能已经没了
+  if (!swOptions.value.some((item) => item.card.id === swHandId.value)) swHandId.value = null
   swModal.value = true
+}
+
+function swCopiesOf(id: number): number {
+  return swCopies.value.get(id) ?? 0
+}
+
+/** 搜索框回车：直接选中第一条，省一次点击 */
+function swPickFirst() {
+  const first = swHandFiltered.value[0]
+  if (first) swHandId.value = first.card.id
 }
 
 /* ---- 启动率 ---- */
@@ -862,7 +913,14 @@ function refreshLibrary() {
           @drop="onSectionDrop($event, s.id)"
         >
           <div class="panel-head">
-            <span class="panel-title">{{ s.label }} · {{ s.used }} / {{ s.limit }}</span>
+            <div class="deck-section-head">
+              <span class="panel-title">{{ s.label }} · {{ s.used }} / {{ s.limit }}</span>
+              <span v-if="s.kinds.length" class="deck-kinds">
+                <span v-for="kind in s.kinds" :key="kind.key" class="deck-kind" :class="kind.tone">
+                  {{ kind.label }}<b>{{ kind.count }}</b>
+                </span>
+              </span>
+            </div>
             <button class="btn xs ghost" :disabled="!s.entries.length" @click="clearSection(s.id)">清空</button>
           </div>
           <div v-if="s.entries.length" class="deck-grid">
@@ -1051,103 +1109,120 @@ function refreshLibrary() {
     </div>
 
     <div v-if="swModal" class="overlay center" @click.self="swModal = false">
-      <div class="modal" style="width: min(840px, 100%)">
+      <div class="modal" style="width: min(960px, 100%)">
         <div class="modal-head">
           <span style="font-size: 14px; font-weight: 600">小世界现象</span>
           <button class="icon-btn" @click="swModal = false">✕</button>
         </div>
         <div class="modal-body">
           <div class="inline-note" style="margin-bottom: 12px">
-            展示手卡 A → 从卡组选种族·属性·等级·攻击力·守备力中<b>只有 1 项</b>与 A 相同的 B 确认，把 A 里侧除外
-            → 再把只有 1 项与 B 相同的 C 从卡组加入手卡，把 B 里侧除外。下面列出卡组里所有成立的三段线路
-            （A 与 C 同名的线路需要该卡在主卡组至少有 2 张）：
+            展示手卡怪兽 A（留在手卡）→ 从卡组选种族·属性·等级·攻击力·守备力中<b>只有 1 项</b>与 A 相同的 B 里侧除外
+            → 再把只有 1 项与 B 相同的 C 从卡组加入手卡。左边点一张手卡里的怪兽，右边就是它能检索到的卡。
           </div>
 
-          <div class="row wrap" style="gap: 10px; margin-bottom: 12px; align-items: center">
-            <input
-              v-model="swKeyword"
-              class="input"
-              style="flex: 1; min-width: 160px"
-              placeholder="按卡名筛选线路"
-              spellcheck="false"
-            />
-            <span class="chip plain">共 {{ swFiltered.length }} 条</span>
-          </div>
+          <div class="sw-query">
+            <div class="sw-hand">
+              <div class="sw-hand-head">
+                <span class="label">手卡怪兽</span>
+                <span class="chip plain">{{ swHandFiltered.length }} / {{ swOptions.length }}</span>
+              </div>
+              <input
+                v-model="swHandQuery"
+                class="input"
+                style="margin-bottom: 8px"
+                placeholder="搜索手卡怪兽 / 卡号 / 效果"
+                spellcheck="false"
+                @keydown.enter.prevent="swPickFirst"
+              />
+              <div class="sw-hand-list">
+                <button
+                  v-for="item in swHandFiltered"
+                  :key="item.card.id"
+                  type="button"
+                  class="sw-hand-item"
+                  :class="{ active: item.card.id === swHandId, empty: !item.targets.length }"
+                  @click="swHandId = item.card.id"
+                >
+                  <img :src="cardImageUrl(item.card.id)" :alt="item.card.name" loading="lazy" />
+                  <span class="sw-hand-body">
+                    <span class="sw-hand-name" :title="item.card.name">{{ item.card.name }}</span>
+                    <span class="sw-hand-meta">×{{ item.entry.count }}</span>
+                  </span>
+                  <span class="sw-hand-hits">{{ item.targets.length ? `${item.targets.length} 种` : '无' }}</span>
+                </button>
+                <div v-if="!swHandFiltered.length" class="empty">没有匹配的怪兽</div>
+              </div>
+            </div>
 
-          <div v-if="swFiltered.length" class="sw-lines">
-            <div
-              v-for="line in swFiltered.slice(0, swLimit)"
-              :key="line.key"
-              class="sw-line"
-              :title="
-                line.hand.id === line.gained.id
-                  ? '同名卡线路：需要卡组里至少 2 张（1 张作为手卡的 A，另 1 张仍在卡组作为 C）'
-                  : undefined
-              "
-            >
-              <button class="sw-node" @click="openCard(line.hand.id)">
-                <img :src="cardImageUrl(line.hand.id)" :alt="line.hand.name" loading="lazy" />
-                <span class="sw-node-body">
-                  <span class="sw-role banished">展示 · 除外</span>
-                  <span class="sw-node-name" :title="line.hand.name">{{ line.hand.name }}</span>
-                </span>
-              </button>
+            <div class="sw-result">
+              <template v-if="swSelected">
+                <div class="sw-result-head">
+                  <button class="sw-node" @click="openCard(swSelected.card.id)">
+                    <img :src="cardImageUrl(swSelected.card.id)" :alt="swSelected.card.name" loading="lazy" />
+                    <span class="sw-node-body">
+                      <span class="sw-role">展示 · 留在手卡</span>
+                      <span class="sw-node-name" :title="swSelected.card.name">{{ swSelected.card.name }}</span>
+                    </span>
+                  </button>
+                  <span class="chip plain">{{ swTargetCount }} 种 / {{ swRouteCount }} 条线路</span>
+                </div>
 
-              <span
-                class="sw-bridge"
-                :title="`「${line.hand.name}」与「${line.bridge.name}」唯一相同：${formatMatch(line.hb)}`"
-              >
-                <span class="sw-tags">
-                  <span class="sw-tag">{{ formatMatch(line.hb) }}</span>
-                </span>
-                <span class="sw-bridge-line" />
-              </span>
-
-              <button class="sw-node" @click="openCard(line.bridge.id)">
-                <img :src="cardImageUrl(line.bridge.id)" :alt="line.bridge.name" loading="lazy" />
-                <span class="sw-node-body">
-                  <span class="sw-role banished">确认 · 除外</span>
-                  <span class="sw-node-name" :title="line.bridge.name">{{ line.bridge.name }}</span>
-                </span>
-              </button>
-
-              <span
-                class="sw-bridge"
-                :title="`「${line.bridge.name}」与「${line.gained.name}」唯一相同：${formatMatch(line.bg)}`"
-              >
-                <span class="sw-tags">
-                  <span class="sw-tag">{{ formatMatch(line.bg) }}</span>
-                </span>
-                <span class="sw-bridge-line" />
-              </span>
-
-              <button class="sw-node target" @click="openCard(line.gained.id)">
-                <img :src="cardImageUrl(line.gained.id)" :alt="line.gained.name" loading="lazy" />
-                <span class="sw-node-body">
-                  <span class="sw-role target">加入手卡</span>
-                  <span class="sw-node-name" :title="line.gained.name">{{ line.gained.name }}</span>
-                </span>
-              </button>
+                <div v-if="swTargetCount" class="sw-targets">
+                  <div v-for="target in swSelected.targets" :key="target.card.id" class="sw-target">
+                    <button class="sw-target-card" @click="openCard(target.card.id)">
+                      <img :src="cardImageUrl(target.card.id)" :alt="target.card.name" loading="lazy" />
+                      <span class="sw-target-body">
+                        <span class="sw-target-name" :title="target.card.name">{{ target.card.name }}</span>
+                        <span class="sw-target-meta">
+                          转入手卡 · 卡组 ×{{ swCopiesOf(target.card.id) }} ·
+                          {{ target.bridges.length }} 条中转{{
+                            target.sameAsHand ? '（同名路线需卡组至少 2 张）' : ''
+                          }}
+                        </span>
+                      </span>
+                    </button>
+                    <div class="sw-target-ways">
+                      <div v-for="bridge in target.bridges" :key="bridge.card.id" class="sw-way">
+                        <span class="sw-way-label">经</span>
+                        <button
+                          class="sw-way-card"
+                          :title="`「${bridge.card.name}」会被里侧除外`"
+                          @click="openCard(bridge.card.id)"
+                        >
+                          {{ bridge.card.name }}
+                        </button>
+                        <span
+                          class="sw-tag"
+                          :title="`「${swSelected.card.name}」与「${bridge.card.name}」唯一相同：${formatMatch(bridge.from)}`"
+                        >
+                          {{ formatMatch(bridge.from) }}
+                        </span>
+                        <span class="sw-way-sep">→</span>
+                        <span
+                          class="sw-tag"
+                          :title="`「${bridge.card.name}」与「${target.card.name}」唯一相同：${formatMatch(bridge.to)}`"
+                        >
+                          {{ formatMatch(bridge.to) }}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="empty">
+                  主卡组里没有能从「{{ swSelected.card.name }}」中转到的卡。
+                </div>
+              </template>
+              <div v-else class="empty">
+                {{
+                  cards.status === 'ready'
+                    ? swOptions.length
+                      ? '先在左边选一张手卡里的怪兽，这里列出它能检索到的卡。'
+                      : '主卡组里没有能构成小世界线路的怪兽。'
+                    : cards.progress.message
+                }}
+              </div>
             </div>
           </div>
-          <div v-else class="empty">
-            {{
-              cards.status === 'ready'
-                ? swLines.length
-                  ? '没有匹配的线路'
-                  : '主卡组里没有能构成小世界线路的怪兽。'
-                : cards.progress.message
-            }}
-          </div>
-
-          <button
-            v-if="swFiltered.length > swLimit"
-            class="btn ghost sm"
-            style="width: 100%; margin-top: 10px"
-            @click="swLimit += 200"
-          >
-            显示更多（剩余 {{ swFiltered.length - swLimit }}）
-          </button>
         </div>
         <div class="modal-foot">
           <button class="btn ghost" @click="swModal = false">关闭</button>

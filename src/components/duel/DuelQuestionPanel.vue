@@ -6,7 +6,9 @@ import {
   SelectBattleCMDAction,
   SelectIdleCMDAction,
   ocgPositionParse,
+  type OcgAttribute,
   type OcgPosition,
+  type OcgRace,
   type OcgResponse,
 } from 'ocgcore-wasm'
 import type { DuelQuestion } from '@/lib/duel/types'
@@ -19,7 +21,7 @@ import {
   selectRange,
   type DuelCommand,
 } from '@/lib/duel/interaction'
-import { positionLabel, zoneLabel } from '@/lib/duel/labels'
+import { attributeLabel, parseAttributes, parseRaces, positionLabel, raceLabel, zoneLabel } from '@/lib/duel/labels'
 import { cardImageUrl } from '@/lib/cardDb'
 import { useCardStore } from '@/stores/cards'
 
@@ -203,6 +205,7 @@ watch(
   () => props.question,
   () => {
     sortPicks.value = []
+    announcePicks.value = []
   },
 )
 
@@ -236,6 +239,88 @@ const positionOptions = computed<OcgPosition[]>(() => {
   return ocgPositionParse(props.question.message.positions)
 })
 
+/* ---------------------------------------------------------------- */
+/* 宣言类（属性 / 种族 / 数字 / 卡名）：内核只问「宣言什么」，候选藏在消息里 */
+/* ---------------------------------------------------------------- */
+
+type AnnounceView =
+  | { kind: 'attrib'; count: number; options: { value: OcgAttribute; label: string }[] }
+  | { kind: 'race'; count: number; options: { value: OcgRace; label: string }[] }
+  | { kind: 'number'; count: number; options: { value: bigint; label: string }[] }
+  /** 卡名宣言的候选是 opcode 栈，界面算不出来，只能交给自动应答 */
+  | { kind: 'card' }
+
+const announce = computed<AnnounceView | null>(() => {
+  const question = props.question
+  // 其余「其它」提问（猜拳 / 指示物）没有可宣言的候选
+  if (question.kind !== 'other') return null
+  const message = question.message
+  switch (message.type) {
+    case OcgMessageType.ANNOUNCE_ATTRIB:
+      return {
+        kind: 'attrib',
+        count: Math.max(1, message.count),
+        options: parseAttributes(message.available).map((value) => ({ value, label: attributeLabel(value) })),
+      }
+    case OcgMessageType.ANNOUNCE_RACE:
+      return {
+        kind: 'race',
+        count: Math.max(1, message.count),
+        options: parseRaces(message.available).map((value) => ({ value, label: raceLabel(value) })),
+      }
+    case OcgMessageType.ANNOUNCE_NUMBER:
+      return {
+        kind: 'number',
+        count: 1,
+        options: message.options.map((value) => ({ value, label: `${value}` })),
+      }
+    case OcgMessageType.ANNOUNCE_CARD:
+      return { kind: 'card' }
+    default:
+      return null
+  }
+})
+
+/** 已选的宣言项（下标）。`count` 为 1 时点一下就直接提交，不落这个数组 */
+const announcePicks = ref<number[]>([])
+
+function pickAnnounce(index: number) {
+  const view = announce.value
+  if (!view || view.kind === 'card') return
+  if (view.count <= 1) {
+    submitAnnounce([index])
+    return
+  }
+  const list = announcePicks.value.includes(index)
+    ? announcePicks.value.filter((item) => item !== index)
+    : [...announcePicks.value, index]
+  announcePicks.value = list
+  if (list.length >= view.count) submitAnnounce(list)
+}
+
+function submitAnnounce(picks: number[]) {
+  const view = announce.value
+  if (!view || view.kind === 'card' || !picks.length) return
+  if (view.kind === 'attrib') {
+    const attributes = picks.map((index) => view.options[index]?.value).filter((value): value is OcgAttribute => value !== undefined)
+    if (attributes.length) emit('answer', { type: OcgResponseType.ANNOUNCE_ATTRIB, attributes })
+    return
+  }
+  if (view.kind === 'race') {
+    const races = picks.map((index) => view.options[index]?.value).filter((value): value is OcgRace => value !== undefined)
+    if (races.length) emit('answer', { type: OcgResponseType.ANNOUNCE_RACE, races })
+    return
+  }
+  const value = view.options[picks[0]]?.value
+  if (value !== undefined) emit('answer', { type: OcgResponseType.ANNOUNCE_NUMBER, value: Number(value) })
+}
+
+const announceReady = computed(() => {
+  const view = announce.value
+  if (!view || view.kind === 'card') return false
+  return announcePicks.value.length >= view.count
+})
+
 /** 动作类型对应的配色，扫一眼就知道是召唤还是发动 */
 const ACTION_TONE: Record<string, string> = {
   召唤: 'summon',
@@ -262,6 +347,8 @@ const counterText = computed(() => {
     const max = range.value.max > 0 ? range.value.max : range.value.min
     return `已选 ${props.selected.length}/${max}`
   }
+  const view = announce.value
+  if (view && view.kind !== 'card' && view.count > 1) return `已选 ${announcePicks.value.length}/${view.count}`
   return ''
 })
 
@@ -284,7 +371,7 @@ const canConfirm = computed(() => {
 })
 
 /** 固定操作区该出现哪一组按钮；null 表示这一步不需要额外按钮 */
-type ActionKind = 'phase' | 'chain' | 'yesno' | 'select' | 'unselect' | 'place' | 'sort' | 'skip'
+type ActionKind = 'phase' | 'chain' | 'yesno' | 'select' | 'unselect' | 'place' | 'sort' | 'announce' | 'skip'
 
 const actionKind = computed<ActionKind | null>(() => {
   const question = props.question
@@ -309,6 +396,13 @@ const actionKind = computed<ActionKind | null>(() => {
     case 'option':
     case 'position':
       return null
+    case 'other': {
+      const view = announce.value
+      // 卡名宣言算不出候选，猜拳 / 指示物也一样：只留「自动选择」兜底
+      if (!view || view.kind === 'card' || !view.options.length) return 'skip'
+      // 单选用点一下就提交，多选攒够自动提交，都给一个显式「确定」
+      return view.count > 1 ? 'announce' : null
+    }
     default:
       return 'skip'
   }
@@ -341,6 +435,14 @@ const headerText = computed(() => {
       return '请选择表示形式'
     case 'sort':
       return '点卡片依次安排顺序（先点的是第 1 张）'
+    case 'other': {
+      const view = announce.value
+      if (!view) return '请做出选择'
+      if (view.kind === 'attrib') return view.count > 1 ? `请宣言 ${view.count} 个属性` : '请宣言属性'
+      if (view.kind === 'race') return view.count > 1 ? `请宣言 ${view.count} 个种族` : '请宣言种族'
+      if (view.kind === 'number') return '请选择要宣言的数字'
+      return '请宣言卡名'
+    }
     default:
       return '请做出选择'
   }
@@ -375,6 +477,13 @@ const keyActions = computed<(() => void)[]>(() => {
       return [() => answerYes(true), () => answerYes(false)]
     case 'sort':
       return sortCards.value.map((_, index) => () => toggleSort(index))
+    case 'other': {
+      const view = announce.value
+      if (view && view.kind !== 'card' && view.options.length) {
+        return view.options.map((_, index) => () => pickAnnounce(index))
+      }
+      return [() => emit('skip')]
+    }
     default:
       return [() => emit('skip')]
   }
@@ -417,6 +526,11 @@ function handleKey(event: KeyboardEvent): boolean {
     if (question.kind === 'sort') {
       if (sortCount.value > 0 && sortPicks.value.length === sortCount.value) submitSort(sortPicks.value)
       else confirmSort()
+      return true
+    }
+    // 多选宣言：选够了按回车等同于点「确定」
+    if (question.kind === 'other' && announceReady.value) {
+      submitAnnounce(announcePicks.value)
       return true
     }
     if (question.kind === 'place' && canConfirm.value) {
@@ -627,9 +741,35 @@ defineExpose({ handleKey })
         </button>
       </template>
 
-      <!-- 其它（宣言类） -->
+      <!-- 宣言类：属性 / 种族 / 数字 / 卡名 -->
+      <template v-else-if="announce">
+        <div v-if="announce.kind === 'card'" class="inline-note">
+          卡名宣言的候选由卡片脚本按条件生成，界面暂时只能自动作答（取第一项）。
+        </div>
+        <template v-else>
+          <div v-if="announce.count > 1" class="inline-note">
+            需要宣言 {{ announce.count }} 项，选够自动提交。
+          </div>
+          <button
+            v-for="(item, index) in announce.options"
+            :key="index"
+            class="dq-item"
+            :class="{ on: announcePicks.includes(index) }"
+            @click="pickAnnounce(index)"
+          >
+            <span class="dq-rank" :class="{ on: announcePicks.includes(index) }">
+              {{ announcePicks.indexOf(index) + 1 || '·' }}
+            </span>
+            <span class="dq-name">{{ item.label }}</span>
+            <kbd v-if="index < 9" class="dq-key">{{ index + 1 }}</kbd>
+          </button>
+          <div v-if="!announce.options.length" class="inline-note">没有可选的候选项，只能自动作答。</div>
+        </template>
+      </template>
+
+      <!-- 其它（猜拳 / 指示物）：没有可选文案，只能自动作答 -->
       <template v-else>
-        <div class="inline-note">这类宣言暂时只能自动作答（取第一个可选项）。</div>
+        <div class="inline-note">这类提问暂时只能自动作答（取第一个可选项）。</div>
       </template>
     </div>
 
@@ -685,6 +825,13 @@ defineExpose({ handleKey })
 
       <template v-else-if="actionKind === 'sort'">
         <button class="btn sm" @click="confirmSort()">保持原顺序<kbd class="dq-key">Enter</kbd></button>
+      </template>
+
+      <template v-else-if="actionKind === 'announce'">
+        <button class="btn sm primary" :disabled="!announceReady" @click="submitAnnounce(announcePicks)">
+          确定<kbd class="dq-key">Enter</kbd>
+        </button>
+        <button class="btn sm" @click="emit('skip')">自动选择</button>
       </template>
 
       <template v-else>

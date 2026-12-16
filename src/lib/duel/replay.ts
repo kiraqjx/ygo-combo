@@ -8,7 +8,7 @@ import {
 } from './replayHandtraps'
 import { analyzeCardFlows, FLOW_VERSION, type FlowPick, type ReplayFlow } from './replayFlows'
 import { analyzeDrawHandtraps, type DrawHandtrapTurn } from './drawHandtraps'
-import type { DuelCapture } from './types'
+import type { DuelCapture, DuelHistoryFrame } from './types'
 
 /**
  * 录像 → 操作序列。
@@ -208,6 +208,44 @@ export async function analyzeReplay(
     incomplete: !snapshot.state.finished,
     kernelError,
   }
+}
+
+/**
+ * 录像 → 盘面历史帧（生成「录像回放」动图用）。
+ *
+ * 和 `analyzeReplay` 一样重放一遍内核，只是这次打开 `recordHistory`，
+ * 把每个能看出变化的步骤后的盘面深拷贝收集起来。历史帧不写进缓存：
+ * 一局几百帧太大，只有点「动图」时才需要重放一次。
+ */
+export async function captureReplayFrames(
+  bytes: Uint8Array,
+  resolveName: (code: number) => string,
+): Promise<DuelHistoryFrame[]> {
+  const parsed: ParsedReplay = parseReplay(bytes)
+  const session = new DuelSession(
+    {
+      playerDeck: parsed.playerDeck,
+      opponentDeck: parsed.opponentDeck,
+      // 卡组已经是录像里记录的实际顺序，别再洗一次
+      prebuiltDecks: { player: parsed.playerDeck, opponent: parsed.opponentDeck },
+      seed: parsed.seed,
+      startingLP: parsed.startingLP,
+      startingHand: parsed.startingHand,
+      drawCount: parsed.drawCount,
+      names: parsed.names,
+      rawResponses: parsed.responses,
+      logLimit: 5000,
+      recordHistory: true,
+    },
+    resolveName,
+  )
+  try {
+    await session.start()
+    await session.waitForEnd()
+  } finally {
+    session.stop()
+  }
+  return session.history
 }
 
 /**

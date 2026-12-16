@@ -20,9 +20,23 @@ export type CardLookup = (code: number) => CardData | undefined
  * 点击卡片就等于选中那一项，不需要再从右侧列表里找卡名。
  */
 
-/** 格子定位键：玩家 + 区域 + 格位 */
+/**
+ * 场地区的格位归一化。
+ *
+ * 内核把场地魔法记在 SZONE 的第 5 个格位（发动的 MOVE 是 2/0 → 8/5），
+ * `LOCATION_FZONE` 只出现在效果掩码里、按它查询是空的；而界面上场地区只有一格。
+ * 定位键统一按 FZONE / 0 计算，否则「点场地区的卡」和内核给出的格位提示对不上，
+ * 场地卡的效果就点不动。
+ */
+export function normalizeSlot(location: number, sequence: number): [number, number] {
+  if (location & OcgLocation.SZONE && sequence >= 5) return [OcgLocation.FZONE, 0]
+  return [location, sequence]
+}
+
+/** 格子定位键：玩家 + 区域 + 格位（场地区统一成 FZONE / 0） */
 export function slotKey(player: number, location: number, sequence: number): string {
-  return `${player}:${location}:${sequence}`
+  const [slotLocation, slotSequence] = normalizeSlot(location, sequence)
+  return `${player}:${slotLocation}:${slotSequence}`
 }
 
 export interface DuelCommand {

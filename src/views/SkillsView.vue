@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { useDeckStore } from '@/stores/deck'
 import { useCardStore } from '@/stores/cards'
 import { useHandtrapStore } from '@/stores/handtraps'
-import { analyzeReplay } from '@/lib/duel/replay'
+import { analyzeReplay, captureReplayFrames } from '@/lib/duel/replay'
 import { HANDTRAP_ANALYSIS_VERSION, hitNameText } from '@/lib/duel/replayHandtraps'
 import {
   bindReplay,
@@ -32,6 +32,7 @@ import { isAiActive, loadAiConfig, type AiConfig } from '@/lib/ai/config'
 import { generateSkillBundleWithAi } from '@/lib/ai/skillWriter'
 import { copyText, downloadBytes, downloadText, toast } from '@/lib/toast'
 import { renderComboChainPoster, chainPosterFileName } from '@/lib/replayPoster'
+import { renderReplayGif, replayGifFileName } from '@/lib/replayGif'
 import { prepareFlowPoster, flowPosterFileName, type FlowPosterScene } from '@/lib/flowPoster'
 import {
   buildHandtrapReport,
@@ -296,6 +297,10 @@ const chainUrl = ref('')
 const chainBlob = ref<Blob | null>(null)
 const chainCopying = ref(false)
 const chainBase = ref({ deck: '', replay: '' })
+/** 弹窗里放的是静态长图还是 GIF 动图 */
+const chainKind = ref<'poster' | 'gif'>('poster')
+const gifBusy = ref('')
+const gifProgress = ref(0)
 
 const chainMeta = computed(() => {
   const blob = chainBlob.value
@@ -468,6 +473,7 @@ async function exportChainPoster(item: ReplayBindingMeta) {
     })
     if (chainUrl.value) URL.revokeObjectURL(chainUrl.value)
     chainBase.value = { deck: deck.value?.name || item.deckName || 'deck', replay: item.name }
+    chainKind.value = 'poster'
     chainBlob.value = blob
     chainUrl.value = URL.createObjectURL(blob)
     chainModal.value = true
@@ -475,6 +481,53 @@ async function exportChainPoster(item: ReplayBindingMeta) {
     toast(error instanceof Error ? error.message : '生成展开链长图失败', true)
   } finally {
     chainBusy.value = ''
+  }
+}
+
+async function exportChainGif(item: ReplayBindingMeta) {
+  if (gifBusy.value) return
+  const analysis = item.analysis
+  if (!analysis?.ok) {
+    toast('这份录像还没解析成功，先点「重新解析」', true)
+    return
+  }
+  gifBusy.value = item.id
+  gifProgress.value = 0
+  try {
+    if (cardStore.status !== 'ready') await cardStore.init()
+    const record = await loadReplayBinding(item.id)
+    if (!record) {
+      toast('找不到这份录像的原始文件，无法回放', true)
+      return
+    }
+    gifProgress.value = 4
+    // 重放一遍内核，录下每个步骤后的盘面快照（不写缓存，只在生成动图时用）
+    const frames = await captureReplayFrames(record.bytes, nameOf)
+    if (!frames.length) throw new Error('这份录像没有生成可回放的画面')
+    gifProgress.value = 30
+    const blob = await renderReplayGif(
+      {
+        deckName: deck.value?.name || item.deckName || '未命名卡组',
+        replayName: item.name,
+        names: analysis.names,
+        frames,
+      },
+      {
+        onProgress: (percent) => {
+          gifProgress.value = 30 + Math.round(percent * 0.7)
+        },
+      },
+    )
+    if (chainUrl.value) URL.revokeObjectURL(chainUrl.value)
+    chainBase.value = { deck: deck.value?.name || item.deckName || 'deck', replay: item.name }
+    chainKind.value = 'gif'
+    chainBlob.value = blob
+    chainUrl.value = URL.createObjectURL(blob)
+    chainModal.value = true
+  } catch (error) {
+    toast(error instanceof Error ? error.message : '生成回放动图失败', true)
+  } finally {
+    gifBusy.value = ''
   }
 }
 
@@ -490,8 +543,17 @@ function closeChain() {
 function downloadChain() {
   const blob = chainBlob.value
   if (!blob) return
-  downloadBlob(blob, chainPosterFileName(chainBase.value.deck, chainBase.value.replay, blob))
-  toast(`已保存展开链长图（${Math.round(blob.size / 1024)} KB）`)
+  downloadBlob(
+    blob,
+    chainKind.value === 'gif'
+      ? replayGifFileName(chainBase.value.deck, chainBase.value.replay)
+      : chainPosterFileName(chainBase.value.deck, chainBase.value.replay, blob),
+  )
+  toast(
+    chainKind.value === 'gif'
+      ? `已保存录像回放动图（${Math.round(blob.size / 1024)} KB）`
+      : `已保存展开链长图（${Math.round(blob.size / 1024)} KB）`,
+  )
 }
 
 async function copyChain() {
@@ -1127,7 +1189,7 @@ function downloadBundle() {
                 <div class="replay-actions">
                   <button
                     class="btn xs ghost"
-                    :disabled="!item.analysis?.ok || generating || !!chainBusy"
+                    :disabled="!item.analysis?.ok || generating || !!chainBusy || !!gifBusy"
                     :title="item.analysis?.ok ? '把这条展开画成一张竖版长图' : '解析成功后才能生成展开图'"
                     @click="exportChainPoster(item)"
                   >
@@ -1135,7 +1197,15 @@ function downloadBundle() {
                   </button>
                   <button
                     class="btn xs ghost"
-                    :disabled="flowBusy || generating || !!chainBusy"
+                    :disabled="!item.analysis?.ok || generating || !!chainBusy || !!gifBusy"
+                    :title="item.analysis?.ok ? '按对战区盘面回放这份录像并导出动图（GIF）' : '解析成功后才能生成回放动图'"
+                    @click="exportChainGif(item)"
+                  >
+                    {{ gifBusy === item.id ? `回放动图 ${gifProgress}%` : '回放动图' }}
+                  </button>
+                  <button
+                    class="btn xs ghost"
+                    :disabled="flowBusy || generating || !!chainBusy || !!gifBusy"
                     title="只看这份录像里的卡与卡关系"
                     @click="exportReplayFlowGraph(item)"
                   >
@@ -1278,20 +1348,36 @@ function downloadBundle() {
       <div class="modal poster-modal">
         <div class="modal-head">
           <div>
-            <div style="font-size: 14px; font-weight: 600">展开链长图</div>
-            <div class="inline-note">{{ chainMeta }} · 复制后可直接粘进微信</div>
+            <div style="font-size: 14px; font-weight: 600">
+              {{ chainKind === 'gif' ? '录像回放动图' : '展开链长图' }}
+            </div>
+            <div class="inline-note">
+              {{ chainMeta }} ·
+              {{ chainKind === 'gif' ? '按对战区盘面回放整局过程，下载后可直接分享' : '复制后可直接粘进微信' }}
+            </div>
           </div>
           <button class="icon-btn" aria-label="关闭" @click="closeChain">✕</button>
         </div>
         <div class="modal-body poster-body">
           <div class="poster-preview">
-            <img v-if="chainUrl" :src="chainUrl" alt="展开链长图预览" />
+            <img
+              v-if="chainUrl"
+              :src="chainUrl"
+              :alt="chainKind === 'gif' ? '展开动图预览' : '展开链长图预览'"
+            />
           </div>
         </div>
         <div class="modal-foot">
           <button class="btn ghost" @click="closeChain">关闭</button>
-          <button class="btn" @click="downloadChain">下载图片</button>
-          <button class="btn primary" :disabled="chainCopying" @click="copyChain">
+          <button class="btn" @click="downloadChain">
+            {{ chainKind === 'gif' ? '下载动图' : '下载图片' }}
+          </button>
+          <button
+            v-if="chainKind !== 'gif'"
+            class="btn primary"
+            :disabled="chainCopying"
+            @click="copyChain"
+          >
             {{ chainCopying ? '复制中…' : '复制到剪贴板' }}
           </button>
         </div>

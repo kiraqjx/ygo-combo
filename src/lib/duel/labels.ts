@@ -1,4 +1,4 @@
-import { OcgLocation, OcgPosition } from 'ocgcore-wasm'
+import { OcgLocation, OcgPosition, type OcgAttribute, type OcgRace } from 'ocgcore-wasm'
 
 export const PHASE_LABELS: Record<number, string> = {
   1: '抽卡阶段',
@@ -13,7 +13,8 @@ export const PHASE_LABELS: Record<number, string> = {
 export function zoneLabel(location: number, sequence = 0): string {
   if (location & OcgLocation.OVERLAY) return '超量素材'
   if (location & OcgLocation.MZONE) return sequence >= 5 ? `额外怪兽区 ${sequence - 4}` : `怪兽区 ${sequence + 1}`
-  if (location & OcgLocation.SZONE) return `魔陷区 ${sequence + 1}`
+  // SZONE 的 5 号位是场地区（内核就是这么存的）
+  if (location & OcgLocation.SZONE) return sequence >= 5 ? '场地区' : `魔陷区 ${sequence + 1}`
   if (location & OcgLocation.FZONE) return '场地区'
   if (location & OcgLocation.PZONE) return `灵摆区 ${sequence + 1}`
   if (location & OcgLocation.HAND) return '手卡'
@@ -43,4 +44,79 @@ export function isAttackPosition(position: number): boolean {
  */
 export function isFaceDown(position: number): boolean {
   return Boolean(position & OcgPosition.FACEDOWN)
+}
+
+/* ---------------------------------------------------------------- */
+/* 宣言类（属性 / 种族）：内核给的是位掩码，界面要拆成一个个可选项 */
+/* ---------------------------------------------------------------- */
+
+/** 属性位掩码 → 中文，对照 ocgcore 的 `OcgAttribute` */
+const ATTRIBUTE_LABELS: readonly [number, string][] = [
+  [1, '地'],
+  [2, '水'],
+  [4, '炎'],
+  [8, '风'],
+  [16, '光'],
+  [32, '暗'],
+  [64, '神'],
+]
+
+/** 种族位掩码 → 中文，对照 ocgcore 的 `OcgRace` */
+const RACE_LABELS: readonly [bigint, string][] = [
+  [1n, '战士'],
+  [2n, '魔法师'],
+  [4n, '天使'],
+  [8n, '恶魔'],
+  [16n, '不死'],
+  [32n, '机械'],
+  [64n, '水'],
+  [128n, '炎'],
+  [256n, '岩石'],
+  [512n, '鸟兽'],
+  [1024n, '植物'],
+  [2048n, '昆虫'],
+  [4096n, '雷'],
+  [8192n, '龙'],
+  [16384n, '兽'],
+  [32768n, '兽战士'],
+  [65536n, '恐龙'],
+  [131072n, '鱼'],
+  [262144n, '海龙'],
+  [524288n, '爬虫'],
+  [1048576n, '念动力'],
+  [2097152n, '幻神兽'],
+  [4194304n, '创造神'],
+  [8388608n, '幻龙'],
+  [16777216n, '电子界'],
+  [33554432n, '幻想魔'],
+]
+
+/** 属性掩码 → 中文（多属性用「／」连接） */
+export function attributeLabel(mask: number): string {
+  const names = ATTRIBUTE_LABELS.filter(([bit]) => (mask & bit) !== 0).map(([, name]) => name)
+  return names.length ? names.join('／') : `属性 ${mask}`
+}
+
+/** 种族掩码 → 中文（多种族用「／」连接） */
+export function raceLabel(mask: bigint): string {
+  const names = RACE_LABELS.filter(([bit]) => (mask & bit) !== 0n).map(([, name]) => name)
+  return names.length ? names.join('／') : `种族 ${mask}`
+}
+
+/**
+ * 属性掩码拆成单独的属性值，给宣言界面逐项列出来。
+ * 新版本内核追加的属性这里没有中文名时仍然要能选中，
+ * 所以未知位按原值保留。
+ */
+export function parseAttributes(mask: number): OcgAttribute[] {
+  const known = ATTRIBUTE_LABELS.filter(([bit]) => (mask & bit) !== 0).map(([bit]) => bit)
+  if (known.length) return known as OcgAttribute[]
+  return mask ? [mask as OcgAttribute] : []
+}
+
+/** 种族掩码拆成单独的种族值（同上：未知位按原值保留） */
+export function parseRaces(mask: bigint): OcgRace[] {
+  const known = RACE_LABELS.filter(([bit]) => (mask & bit) !== 0n).map(([bit]) => bit)
+  if (known.length) return known as OcgRace[]
+  return mask ? [mask as OcgRace] : []
 }

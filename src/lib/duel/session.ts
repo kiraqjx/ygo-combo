@@ -26,6 +26,7 @@ import type {
   DuelCardView,
   DuelDeck,
   DuelEvent,
+  DuelHistoryFrame,
   DuelLogEntry,
   DuelPlayerId,
   DuelQuestion,
@@ -127,6 +128,9 @@ export class DuelSession {
   readonly captures: DuelCapture[] = []
   /** 结构化事件流：手坑命中分析用（见 replayHandtraps） */
   readonly signals: DuelSignal[] = []
+  /** 盘面历史帧（只有 `options.recordHistory` 时记录，生成回放动图用） */
+  readonly history: DuelHistoryFrame[] = []
+  private lastHistoryKey = ''
   /** 暂存恢复用的待回放队列 */
   private replayQueue: OcgResponse[] = []
   /** 录像回放：按顺序直接喂给内核的响应字节 */
@@ -328,9 +332,11 @@ export class DuelSession {
           this.state.finished = true
           this.pendingQuestion = null
           this.busy = false
+          this.recordHistory()
           this.emit()
           return
         }
+        this.recordHistory()
         if (status === OcgProcessResult.CONTINUE) continue
 
         const question = this.takeQuestion()
@@ -868,11 +874,13 @@ export class DuelSession {
       view.extraCount = info.extra_size
       view.handCount = info.hand_size
       view.monsters = padTo(this.queryZone(player, OcgLocation.MZONE), 7)
-      view.spells = [
-        ...padTo(this.queryZone(player, OcgLocation.SZONE), 5),
-        ...padTo(this.queryZone(player, OcgLocation.PZONE), 2),
-      ]
-      view.fieldZone = this.queryZone(player, OcgLocation.FZONE)[0] ?? null
+      // 魔陷区 0-4 + 灵摆区 0-1
+      const szone = this.queryZone(player, OcgLocation.SZONE)
+      view.spells = [...padTo(szone.slice(0, 5), 5), ...padTo(this.queryZone(player, OcgLocation.PZONE), 2)]
+      // 内核把场地魔法记在 SZONE 的第 5 个格位（发动的 MOVE 是 2/0 → 8/5），
+      // LOCATION_FZONE 只出现在效果掩码里、按它查询是空的。以前只查 FZONE，
+      // 场地卡一发动就从界面上消失，点它发动效果也对不上格位。
+      view.fieldZone = szone[5] ?? this.queryZone(player, OcgLocation.FZONE)[0] ?? null
       view.gy = this.queryZone(player, OcgLocation.GRAVE).filter(Boolean) as DuelCardView[]
       view.banished = this.queryZone(player, OcgLocation.REMOVED).filter(Boolean) as DuelCardView[]
       // 额外卡组要能随时查看 / 从里面特殊召唤，所以整组查出来（下标即 sequence）
@@ -999,6 +1007,44 @@ export class DuelSession {
     if (this.pendingQuestion) this.events.onQuestion?.(this.pendingQuestion)
   }
 
+  /**
+   * 盘面历史帧：每个内核处理步骤结束后记一份盘面深拷贝。
+   *
+   * 状态没变、动作文本也没变的步骤直接跳过（内核常有只发系统消息的 CONTINUE），
+   * 这样历史里每一帧都是观众能看出变化的画面。
+   */
+  private recordHistory() {
+    if (!this.options.recordHistory) return
+    if (this.history.length >= 3000) return
+    const action = this.latestAction()
+    let key = ''
+    try {
+      key = `${JSON.stringify(this.state)}|${action.text}`
+    } catch {
+      return
+    }
+    if (key === this.lastHistoryKey) return
+    this.lastHistoryKey = key
+    this.history.push({
+      state: cloneState(this.state),
+      action: action.text,
+      actionPlayer: action.player,
+      turn: this.state.turn,
+      phase: this.state.phase,
+    })
+  }
+
+  private latestAction(): { text: string; player: number } {
+    for (let index = this.logList.length - 1; index >= 0; index -= 1) {
+      const entry = this.logList[index]
+      if (entry.kernel) continue
+      if (entry.text === '决斗开始') continue
+      if (/^C\d+\s*结算$/.test(entry.text) || entry.text === '连锁结束') continue
+      return { text: entry.text, player: entry.player }
+    }
+    return { text: '决斗开始', player: -1 }
+  }
+
   snapshot(): DuelSnapshot {
     return {
       state: this.state,
@@ -1072,6 +1118,42 @@ function teamOptions(options: DuelStartOptions) {
     startingLP: options.startingLP ?? 8000,
     startingDrawCount: options.startingHand ?? 5,
     drawCountPerTurn: options.drawCount ?? 1,
+  }
+}
+
+function cloneCardView(card: DuelCardView | null): DuelCardView | null {
+  if (!card) return null
+  return {
+    ...card,
+    ...(card.overlayCodes ? { overlayCodes: [...card.overlayCodes] } : {}),
+  }
+}
+
+function clonePlayerView(player: DuelStateView['players'][0]): DuelStateView['players'][0] {
+  return {
+    lp: player.lp,
+    hand: player.hand.map((card) => cloneCardView(card) as DuelCardView),
+    handCount: player.handCount,
+    deckCount: player.deckCount,
+    extraCount: player.extraCount,
+    gy: player.gy.map((card) => cloneCardView(card) as DuelCardView),
+    banished: player.banished.map((card) => cloneCardView(card) as DuelCardView),
+    monsters: player.monsters.map(cloneCardView),
+    spells: player.spells.map(cloneCardView),
+    fieldZone: cloneCardView(player.fieldZone),
+    extra: player.extra.map(cloneCardView),
+  }
+}
+
+function cloneState(state: DuelStateView): DuelStateView {
+  return {
+    turn: state.turn,
+    phase: state.phase,
+    turnPlayer: state.turnPlayer,
+    players: [clonePlayerView(state.players[0]), clonePlayerView(state.players[1])],
+    chain: state.chain.map((link) => ({ ...link })),
+    finished: state.finished,
+    winner: state.winner,
   }
 }
 

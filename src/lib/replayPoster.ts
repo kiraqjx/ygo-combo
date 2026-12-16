@@ -66,7 +66,7 @@ const MAX_CANVAS_HEIGHT = 12000
 /** 画布总像素上限：移动端 Safari 对超大画布的容忍度很低 */
 const MAX_CANVAS_PIXELS = 16_000_000
 
-interface VerbStyle {
+export interface VerbStyle {
   label: string
   tone: string
 }
@@ -103,7 +103,7 @@ const NOISE = [
   /^对手 LP → /,
 ]
 
-interface ChainNode {
+export interface ChainNode {
   step: ReplayStep
   /** 图里的序号（1 起） */
   order: number
@@ -131,7 +131,7 @@ interface LayoutRow {
   lines?: string[]
 }
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+export function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   const radius = Math.min(r, w / 2, h / 2)
   ctx.beginPath()
   ctx.moveTo(x + radius, y)
@@ -159,7 +159,7 @@ function loadImage(url: string, timeout = 4000): Promise<HTMLImageElement | null
   })
 }
 
-async function preloadCardImages(
+export async function preloadCardImages(
   ids: number[],
   onProgress: (percent: number) => void,
 ): Promise<Map<number, HTMLImageElement>> {
@@ -210,7 +210,7 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   })
 }
 
-function hexToRgba(hex: string, alpha: number): string {
+export function hexToRgba(hex: string, alpha: number): string {
   const value = hex.replace('#', '')
   const full = value.length === 3 ? value.split('').map((c) => c + c).join('') : value
   const num = Number.parseInt(full, 16)
@@ -234,14 +234,14 @@ function measureSpaced(ctx: CanvasRenderingContext2D, text: string, spacing: num
   return width - (text ? spacing : 0)
 }
 
-function ellipsize(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+export function ellipsize(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
   if (ctx.measureText(text).width <= maxWidth) return text
   let out = text
   while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) out = out.slice(0, -1)
   return out.length ? `${out}…` : ''
 }
 
-function wrapLines(
+export function wrapLines(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
@@ -280,7 +280,7 @@ function splitRich(text: string): { text: string; card: boolean }[] {
   return parts
 }
 
-function drawRich(
+export function drawRich(
   ctx: CanvasRenderingContext2D,
   text: string,
   x: number,
@@ -336,7 +336,7 @@ export function actionableSteps(steps: ReplayStep[]): ReplayStep[] {
   })
 }
 
-function buildNodes(steps: ReplayStep[], cardIdOf: (name: string) => number | undefined): ChainNode[] {
+export function buildNodes(steps: ReplayStep[], cardIdOf: (name: string) => number | undefined): ChainNode[] {
   const nodes: ChainNode[] = []
   for (const step of steps) {
     const text = step.text.trim()
@@ -362,7 +362,7 @@ function buildNodes(steps: ReplayStep[], cardIdOf: (name: string) => number | un
  * 和图里的步骤序号不是一回事。所以按「同一回合 + 触发文本里的卡名」顺序匹配，
  * 匹配不上就退回「同一回合的第一条」，总比丢掉强。
  */
-function attachHits(nodes: ChainNode[], hits: ReplayHandtrapHit[]): ReplayHandtrapHit[] {
+export function attachHits(nodes: ChainNode[], hits: ReplayHandtrapHit[]): ReplayHandtrapHit[] {
   const orphans: ReplayHandtrapHit[] = []
   let cursor = 0
   for (const hit of hits) {

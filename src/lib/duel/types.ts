@@ -68,6 +68,19 @@ export interface DuelStateView {
   winner: DuelPlayerId | null
 }
 
+/**
+ * 录像回放生成盘面动画用的一帧：某个内核处理步骤结束后的盘面快照。
+ * 只在 `DuelStartOptions.recordHistory` 开启时收集，分析录像时不记录（省内存）。
+ */
+export interface DuelHistoryFrame {
+  state: DuelStateView
+  /** 该帧对应的最新一条玩家动作日志（已滤掉系统结算行） */
+  action: string
+  actionPlayer: number
+  turn: number
+  phase: number
+}
+
 /** 内核正在等玩家回答的问题 */
 export type DuelQuestion =
   | { kind: 'idle'; player: DuelPlayerId; message: OcgMessageSelectIdlecmd }
@@ -216,4 +229,6 @@ export interface DuelStartOptions {
   rawResponses?: Uint8Array[]
   /** 日志保留条数，录像分析需要完整日志（默认 300） */
   logLimit?: number
+  /** 录制盘面历史帧（生成录像回放动图用），默认关闭 */
+  recordHistory?: boolean
 }

@@ -161,6 +161,69 @@ if Card.IsFusionSetCard == nil then
 \tCard.IsFusionSetCard = function(c, code) return c:IsSetCard(code) end
 end
 
+-- 新版 CardScripts 把「卡的主类型」判定拆成了 Card.IsCardType（只看 TYPE_MONSTER / SPELL / TRAP），
+-- 本内核没有这个方法，求值时报「attempt to call a nil value」。对这三个主类型来说与 IsType 等价
+-- （IsType 只是额外覆盖了效果 / 融合 / 调整这类子类型位），直接转过去即可。
+if Card.IsCardType == nil then
+\tCard.IsCardType = function(c, t) return c:IsType(t) end
+end
+
+-- 新内核的 Card.IsFaceupEx：表侧公开（场上表侧，或墓地 / 表侧除外这类没有里侧概念的场所）。
+-- 本内核只有 IsFaceup，脚本里的 c:IsFaceupEx() 一律 attempt to call a nil value，
+-- 而且崩在筛选函数里就等于整条 target 判定失败 —— 表现是「这张卡根本不能发动」
+-- （「鹰身女妖与亚马逊 -罗刹之阵-」57283005 的 ① 就崩在这里）。
+-- 墓地不存在里侧表示，所以只给墓地兜底；除外侧的里侧卡仍然不算表侧。
+if Card.IsFaceupEx == nil then
+\tCard.IsFaceupEx = function(c)
+\t\treturn c:IsFaceup() or c:IsLocation(LOCATION_GRAVE)
+\tend
+end
+
+-- MyCard 的 Card.IsSetCard 支持多个字段（c:IsSetCard(0x150,0x12a)），EDOPro 内核只接受单个 setcode
+-- 或一个表：传两个整数直接报 Parameter 3 should be \"Card\" but is \"Int\"。报错发生在筛选函数里
+-- （超先行的「圣魔之贤王 恩底弥翁」灵摆效果检索），表现是「灵摆效果看得见、点了没反应」。
+-- 表形式内核本来就支持，这里把多参收敛成表；参数里混着 Card / 布尔 / 大数值（新内核的
+-- IsSetCard(setcode, fc, sumtype, tp)）时原样透传，行为与之前一致。
+local rawIsSetCard = Card.IsSetCard
+local function isSetcodeValue(v)
+\treturn type(v) == 'number' and v > 1 and v < 0x100000
+end
+Card.IsSetCard = function(c, ...)
+\tlocal count = select('#', ...)
+\tif count <= 1 then return rawIsSetCard(c, ...) end
+\tlocal first = select(1, ...)
+\tif type(first) == 'table' then return rawIsSetCard(c, first) end
+\tlocal setcodes = {}
+\tfor i = 1, count do
+\t\tlocal value = select(i, ...)
+\t\tif not isSetcodeValue(value) then return rawIsSetCard(c, ...) end
+\t\tsetcodes[i] = value
+\tend
+\treturn rawIsSetCard(c, setcodes)
+end
+
+-- 新内核把 Card.IsRelateToChain 的「链号」从可选参数改成必填，脚本里还留着 if not c:IsRelateToChain() then
+-- 的旧写法，求值时报 "2 Parameters are needed."（「圣魔之贤王 恩底弥翁」的检索效果就崩在这一行，
+-- 表现是灵摆效果发动后什么也不处理）。缺省补 0，与旧内核「当前结算的连锁」默认值一致。
+local rawIsRelateToChain = Card.IsRelateToChain
+Card.IsRelateToChain = function(c, index)
+\treturn rawIsRelateToChain(c, index or 0)
+end
+
+-- 内核版本差异：cost 重构之后的新脚本用 e:IsCostChecked() 区分「chk==0 判可发动」与「确定发动」。
+-- 常见两种写法：target 里 \`if e:IsCostChecked() then e:SetCategory(...) end\`，
+-- 或者 \`if chk==0 then return e:IsCostChecked() end\`。
+-- 本内核没有这个方法，调用就是「attempt to call a nil value」，而且加载时不报错、只在求值时炸，
+-- 表现是效果静默失效：决斗者之力（71599345）的 target 崩在 SetTargetPlayer / SetOperationInfo 之前，
+-- 结束阶段「没满足宣言属性就全场送墓」的效果压根没注册，玩家看到的是「属性宣言了、效果也处理了，
+-- 但结束阶段什么也没发生」。
+-- 旧内核没有 cost 阶段（cost 回调自己判 chk==0 付不付得起），凡是走到这个判断的地方都等价于
+-- 「已经确定发动」，所以恒返回 true；返回 false 会让 \`if chk==0 then return e:IsCostChecked() end\`
+-- 的卡完全不能发动。
+if Effect.IsCostChecked == nil then
+\tEffect.IsCostChecked = function(e) return true end
+end
+
 -- 新版 CardScripts 改名或删掉的辅助函数，MyCard / 超先行的脚本还在用旧名字。
 -- IsCodeListed 在 deprecated_functions.lua 里被换成了「调用即报错」的桩，必须直接覆盖。
 
@@ -180,6 +243,28 @@ aux.IsCodeListed = function(c, code)
 \tlocal list = mycardCodeList[c]
 \tif list and list[code] then return true end
 \treturn c:ListsCode(code)
+end
+
+-- 新版 CardScripts 的 aux.NecroValleyFilter() 允许省掉过滤器（只想要「王家之眠谷」这一层限制），
+-- 本仓库的 cards_specific_functions.lua 还是旧版实现，f 为 nil 时会在效果处理里报
+-- "attempt to call a nil value (upvalue 'f')"。表现是效果发动了、但什么都不做
+-- （超先行的「结晶之魔女神 阿鲁鲁」③ 就崩在 aux.NecroValleyFilter()(tc) 这一步）。
+-- 注意不能只在「函数不存在」时补：cards_specific_functions.lua 已经定义了旧版，
+-- 那种写法条件永远不成立。这里一律包一层：带过滤器的老调用原样透传，
+-- 省略过滤器时塞一个恒真函数；完全没有这个函数时给一份等价实现兜底。
+local rawNecroValleyFilter = aux.NecroValleyFilter
+if rawNecroValleyFilter == nil then
+\taux.NecroValleyFilter = function(f)
+\t\treturn function(c, ...)
+\t\t\tif f ~= nil and not f(c, ...) then return false end
+\t\t\treturn not (c:IsLocation(LOCATION_GRAVE) and Duel.IsPlayerAffectedByEffect(c:GetControler(), 47355498))
+\t\tend
+\tend
+else
+\taux.NecroValleyFilter = function(f)
+\t\tif f == nil then f = function() return true end end
+\t\treturn rawNecroValleyFilter(f)
+\tend
 end
 
 aux.EnableChangeCode = function(c, code, location, condition)
@@ -470,24 +555,97 @@ function readYgocdb(zipPath) {
   return cards
 }
 
+/** 卡数据里 setcode 占的 4 个槽位（见 readCdb 的元组布局） */
+const SETCODE_SLOTS = [11, 12, 13, 14]
+
+function setcodesOf(tuple) {
+  return SETCODE_SLOTS.map((index) => tuple[index]).filter((value) => value)
+}
+
+/**
+ * MyCard 卡库的字段（series）编号和 EDOPro / BabelCDB 不是一个体系。
+ *
+ * 例：Magistus 在 MyCard 里是 0x150，在 CardScripts 里是 0x152 —— 补库补进来的新卡
+ * 沿用 MyCard 的值，内核脚本查 `IsSetCard(SET_MAGISTUS)` 就永远查不到它。
+ * 具体症状：斯彭（42544773）的①要求卡组里能有「大贤者」怪兽检索，卡组里只有
+ * 「圣魔之贤王 恩底弥翁」（54331123，setcode 被写成 0x150）时第一个选项永远不成立。
+ *
+ * 对齐方式：拿两张库都收录的同一张卡比 setcode 差集，只保留「两边都恰好差一个值」
+ * 的一对一映射（双向唯一），凑不出唯一解的都丢掉 —— 宁可少改，也不能把字段改错。
+ */
+function buildSetcodeAlignMap(baseCards, supplementCards) {
+  const forward = new Map()
+  for (const [code, data] of supplementCards) {
+    const base = baseCards.get(code)
+    if (!base) continue
+    const mine = setcodesOf(data)
+    const theirs = setcodesOf(base)
+    if (!mine.length || !theirs.length) continue
+    const mineOnly = mine.filter((value) => !theirs.includes(value))
+    const theirsOnly = theirs.filter((value) => !mine.includes(value))
+    if (mineOnly.length !== 1 || theirsOnly.length !== 1) continue
+    let bucket = forward.get(mineOnly[0])
+    if (!bucket) {
+      bucket = new Map()
+      forward.set(mineOnly[0], bucket)
+    }
+    bucket.set(theirsOnly[0], (bucket.get(theirsOnly[0]) ?? 0) + 1)
+  }
+  const align = new Map()
+  for (const [from, bucket] of forward) {
+    // 同一个值在不同卡上映射到不同目标 → 有歧义，跳过
+    if (bucket.size === 1) align.set(from, bucket.keys().next().value)
+  }
+  const reverse = new Map()
+  for (const to of align.values()) reverse.set(to, (reverse.get(to) ?? 0) + 1)
+  // 多个来源映射到同一个目标 → 也是歧义
+  for (const [from, to] of [...align]) if (reverse.get(to) !== 1) align.delete(from)
+  return align
+}
+
+/** 按对齐表改写一份卡数据的 setcode 槽位（没命中的槽位原样保留） */
+function alignSetcodes(tuple, align) {
+  if (!align.size) return tuple
+  const next = [...tuple]
+  for (const index of SETCODE_SLOTS) {
+    const target = align.get(next[index])
+    if (target !== undefined) next[index] = target
+  }
+  return next
+}
+
 /**
  * 主卡库优先，补充卡库只补缺失的卡号，ygocdb 再补最后一道，
  * 最后是超先行服的 test-release.cdb（临时编号 1013xxxxx 这些正式库没有的卡）。
  */
-function mergeCards(basePath, supplementPath, ygocdbPath, superPrePath) {
-  const merged = readCdb(basePath)
+function mergeCards(basePath, supplementPath, ygocdbPath, superPrePath, setcodeAlign) {
+  const base = readCdb(basePath)
+  const merged = new Map(base)
   const baseCount = merged.size
+  const supplement = readCdb(supplementPath)
+  // 补库卡的 setcode 要换成正式库的编号体系，否则字段判定（IsSetCard）全错位
+  const align = setcodeAlign ?? buildSetcodeAlignMap(base, supplement)
+  if (align.size) {
+    log(
+      `· 补库卡的 series 编号对齐 ${align.size} 个：` +
+        [...align.entries()]
+          .slice(0, 8)
+          .map(([from, to]) => `0x${from.toString(16)}→0x${to.toString(16)}`)
+          .join(' ') +
+        (align.size > 8 ? ' …' : ''),
+    )
+  }
   let extra = 0
-  for (const [code, data] of readCdb(supplementPath)) {
+  for (const [code, data] of supplement) {
     if (merged.has(code)) continue
-    merged.set(code, data)
+    merged.set(code, alignSetcodes(data, align))
     extra += 1
   }
   let ygoExtra = 0
   if (ygocdbPath && existsSync(ygocdbPath)) {
     for (const [code, data] of readYgocdb(ygocdbPath)) {
       if (merged.has(code)) continue
-      merged.set(code, data)
+      merged.set(code, alignSetcodes(data, align))
       ygoExtra += 1
     }
   }
@@ -495,7 +653,7 @@ function mergeCards(basePath, supplementPath, ygocdbPath, superPrePath) {
   if (superPrePath && existsSync(superPrePath)) {
     for (const [code, data] of readCdb(superPrePath)) {
       if (merged.has(code)) continue
-      merged.set(code, data)
+      merged.set(code, alignSetcodes(data, align))
       superExtra += 1
     }
   }
@@ -968,15 +1126,76 @@ function readYgocdbNames(zipPath) {
   return names
 }
 
+/** 内核卡数据里的四个 setcode 分量 */
+function setcodeOf(tuple) {
+  return tuple ? [tuple[11], tuple[12], tuple[13], tuple[14]].filter(Boolean) : []
+}
+
+/**
+ * 超先行脚本里的系列 setcode 是照着「临时编号卡库」写的（白鸦：脚本 0x2f2、正式卡 0x1f1），
+ * 改名进 local/ 时如果不换这些字面量，脚本里的 IsSetCard 就认不出自己人：
+ * 卡能发动、能站场，但检索 / 保护 / 结场盖卡全部静默失效（白鸦的幽深森林踩过）。
+ *
+ * 按「临时编号 ↔ 正式卡号」逐张对齐算映射：临时有、正式没有的值 → 正式有、临时没有的值。
+ * 正式卡库里已经存在的值不动（那可能是别的系列真正在用的码）。
+ */
+function buildSuperPreSetcodeMap(pairs, tempCards, realCards) {
+  const realUniverse = new Set()
+  for (const tuple of realCards.values()) for (const value of setcodeOf(tuple)) realUniverse.add(value)
+
+  const map = new Map()
+  for (const { temp, official } of pairs) {
+    const tempList = setcodeOf(tempCards.get(temp))
+    const realList = setcodeOf(realCards.get(official))
+    if (!tempList.length || tempList.length !== realList.length) continue
+    const tempOnly = tempList.filter((value) => !realList.includes(value))
+    const realOnly = realList.filter((value) => !tempList.includes(value))
+    if (!tempOnly.length || tempOnly.length !== realOnly.length) continue
+    tempOnly.forEach((value, index) => {
+      const target = realOnly[index]
+      if (realUniverse.has(value) || map.has(value)) return
+      map.set(value, target)
+    })
+  }
+  return map
+}
+
+/** 把脚本里的临时 setcode 字面量换成正式值（只动映射表里有的值） */
+function rewriteSuperPreSetcodes(text, map) {
+  if (!map.size) return text
+  return text.replace(/0x0*([0-9a-fA-F]+)\b/g, (whole, hex) => {
+    const target = map.get(parseInt(hex, 16))
+    return target === undefined ? whole : `0x${target.toString(16)}`
+  })
+}
+
+/**
+ * 同上，但只改 IsSetCard(...) 参数里的字面量。
+ *
+ * MyCard 脚本里的字段编号是旧体系（见 buildSetcodeAlignMap），要跟着卡数据一起换；
+ * 但脚本里其它十六进制常量（次数上限、卡号、计数器类型）不能动，所以限定在过滤器里。
+ */
+function rewriteSetcodesInFilters(text, map) {
+  if (!map.size) return text
+  return text.replace(/IsSetCard\(([^()]*)\)/g, (whole, args) => {
+    const next = args.replace(/0x0*([0-9a-fA-F]+)\b/g, (literal, hex) => {
+      const target = map.get(parseInt(hex, 16))
+      return target === undefined ? literal : `0x${target.toString(16)}`
+    })
+    return `IsSetCard(${next})`
+  })
+}
+
 /**
  * 从 MC 超先行服补脚本。
  *
  * 超先行服（mycard.world 的 arena 里那个 #/superpre 页面）对还没定正式密码的卡用
  * 1013xxxxx 临时编号，脚本叫 c<临时编号>.lua，卡名是正式的中文名，所以可以：
  *   临时编号 --(同名)→ 站点卡库的正式卡号 → 把脚本改名成 c<正式卡号>.lua 放进 local/
- * 脚本本身通过 GetID() 动态取卡号，不写死编号，改名即可用。
+ * 脚本本身通过 GetID() 动态取卡号，不写死编号，改名即可用；
+ * 但写死的 setcode 要跟着换成正式值（见 buildSuperPreSetcodeMap）。
  */
-async function importSuperPre(scriptsDir, ygocdbZip, patch) {
+async function importSuperPre(scriptsDir, ygocdbZip, patch, realCdbPaths, setcodeAlign) {
   const { list, zip } = patch
   const officialNames = readYgocdbNames(ygocdbZip)
 
@@ -996,7 +1215,28 @@ async function importSuperPre(scriptsDir, ygocdbZip, patch) {
       continue
     }
     if (known.has(official)) continue
-    pending.push({ official, name: `script/c${item.id}.lua` })
+    pending.push({ official, temp: item.id, name: `script/c${item.id}.lua` })
+  }
+
+  // 系列 setcode 对齐：脚本是按临时编号卡库写的，得换成正式卡库里的值
+  const tempCards = new Map()
+  const tempCdb = (await zip.readMany(['test-release.cdb'])).get('test-release.cdb')
+  if (tempCdb) {
+    const tempPath = join(CACHE, 'superpre-scripts.cdb')
+    writeFileSync(tempPath, tempCdb)
+    for (const [code, tuple] of readCdb(tempPath)) tempCards.set(code, tuple)
+  }
+  const realCards = new Map()
+  for (const path of realCdbPaths) {
+    if (!existsSync(path)) continue
+    for (const [code, tuple] of readCdb(path)) if (!realCards.has(code)) realCards.set(code, tuple)
+  }
+  const setcodeMap = buildSuperPreSetcodeMap(pending, tempCards, realCards)
+  if (setcodeMap.size) {
+    log(
+      `· 超先行脚本的系列 setcode 对齐 ${setcodeMap.size} 个：` +
+        [...setcodeMap.entries()].map(([from, to]) => `0x${from.toString(16)}→0x${to.toString(16)}`).join(' '),
+    )
   }
 
   let imported = 0
@@ -1029,7 +1269,10 @@ async function importSuperPre(scriptsDir, ygocdbZip, patch) {
         absent += 1
         continue
       }
-      const text = buf.toString('utf8')
+      const text = rewriteSetcodesInFilters(
+        rewriteSuperPreSetcodes(buf.toString('utf8'), setcodeMap),
+        setcodeAlign,
+      )
       const missing = [
         ...missingAuxFunctions(text, auxNames).map((fn) => `aux.${fn}`),
         ...missingConstants(text, constNames),
@@ -1119,7 +1362,7 @@ function overallToTypeLine(overall) {
  *   duel-assets/superpre-cards.json        前端卡库条目（ygocdb 同格式，交给 normalizeCard）
  * 内核卡数据由 mergeCards 从 test-release.cdb 合并进 cards.json。
  */
-async function importSuperPreCatalog(scriptsDir, patch, ygocdbZip) {
+async function importSuperPreCatalog(scriptsDir, patch, ygocdbZip, setcodeAlign) {
   const { list, zip } = patch
   const target = join(scriptsDir, 'superpre')
   const picDir = join(OUT, 'pics', 'superpre')
@@ -1172,7 +1415,7 @@ async function importSuperPreCatalog(scriptsDir, patch, ygocdbZip) {
       noScript += 1
       continue
     }
-    const scriptText = buf.toString('utf8')
+    const scriptText = rewriteSetcodesInFilters(buf.toString('utf8'), setcodeAlign)
     const missing = [
       ...missingAuxFunctions(scriptText, auxNames).map((fn) => `aux.${fn}`),
       ...missingConstants(scriptText, constNames),
@@ -1318,26 +1561,9 @@ async function main() {
     localSources.push({ label: url, dir })
   }
   if (localSources.length) importLocalScripts(localSources, scriptsDir)
-  let superPreScriptCount = 0
-  const superPreCdb = join(CACHE, 'superpre.cdb')
-  if (USE_SUPER_PRE) {
-    const patch = await loadSuperPrePatch()
-    // 先按正式卡号导入（卡库已承认的卡），再按临时编号导入（还没有正式密码的新卡）
-    await importSuperPre(scriptsDir, ygocdbZip, patch)
-    superPreScriptCount = await importSuperPreCatalog(scriptsDir, patch, ygocdbZip)
-  } else if (existsSync(superPreCdb)) {
-    // 没开 --superpre 但上一轮留下过 cdb：卡数据继续用，脚本目录也还在
-    log('· 复用上一轮的超先行卡数据（要更新就加 --superpre）')
-  }
 
-  // 根目录下的公共脚本（constant / utility / proc_* ……）开局前全部预载
-  const helpers = readdirSync(scriptsDir)
-    .filter((name) => name.endsWith('.lua'))
-    .sort()
-  writeFileSync(join(scriptsDir, 'helpers.json'), JSON.stringify(helpers))
-  log(`· 公共脚本 ${helpers.length} 个，卡片脚本 ${cardScriptCount} 个`)
-
-  // 卡库（主 + 补充）
+  // 卡库（主 + 补充）。必须排在超先行导入之前：importSuperPre 要拿「卡库已承认的卡号」
+  // 决定哪些超先行卡改正式卡号、哪些走临时编号，这时候 cdb 还没解压就只能拿到空集。
   const cdbRel = 'BabelCDB-master/cards.cdb'
   const cdbPath = join(CACHE, cdbRel)
   if (REFRESH || !existsSync(cdbPath)) {
@@ -1349,6 +1575,28 @@ async function main() {
     log('… 解压补充卡库')
     extract(supplementTar, CACHE, [SUPPLEMENT_REL])
   }
+
+  // 补库卡 / 超先行脚本的 series 编号都要对齐到正式库体系，脚本和卡数据共用这一张表
+  const setcodeAlign = buildSetcodeAlignMap(readCdb(cdbPath), readCdb(supplementPath))
+
+  let superPreScriptCount = 0
+  const superPreCdb = join(CACHE, 'superpre.cdb')
+  if (USE_SUPER_PRE) {
+    const patch = await loadSuperPrePatch()
+    // 先按正式卡号导入（卡库已承认的卡），再按临时编号导入（还没有正式密码的新卡）
+    await importSuperPre(scriptsDir, ygocdbZip, patch, [cdbPath, supplementPath], setcodeAlign)
+    superPreScriptCount = await importSuperPreCatalog(scriptsDir, patch, ygocdbZip, setcodeAlign)
+  } else if (existsSync(superPreCdb)) {
+    // 没开 --superpre 但上一轮留下过 cdb：卡数据继续用，脚本目录也还在
+    log('· 复用上一轮的超先行卡数据（要更新就加 --superpre）')
+  }
+
+  // 根目录下的公共脚本（constant / utility / proc_* ……）开局前全部预载
+  const helpers = readdirSync(scriptsDir)
+    .filter((name) => name.endsWith('.lua'))
+    .sort()
+  writeFileSync(join(scriptsDir, 'helpers.json'), JSON.stringify(helpers))
+  log(`· 公共脚本 ${helpers.length} 个，卡片脚本 ${cardScriptCount} 个`)
 
   // 提示文本：内核 MSG_HINT 里给的是 "/system" 字符串 id，靠 strings.conf 翻译
   const stringsRel = 'ygopro-database-master/locales/zh-CN/strings.conf'
@@ -1363,7 +1611,7 @@ async function main() {
   log(`· 提示文本 ${Object.keys(system).length} 条`)
 
   log('… 生成 cards.json')
-  const cards = mergeCards(cdbPath, supplementPath, ygocdbZip, superPreCdb)
+  const cards = mergeCards(cdbPath, supplementPath, ygocdbZip, superPreCdb, setcodeAlign)
   const json = JSON.stringify({ version: 1, cards })
   writeFileSync(join(OUT, 'cards.json'), json)
   log(`· 卡数据 ${Object.keys(cards).length} 张，${humanSize(Buffer.byteLength(json))}`)

@@ -45,6 +45,10 @@ ydk 导入（`replaceAll`）**不按禁卡表拒绝**，只提示并在界面标
 
 改判定规则或数据形状时同步 `GuideView` 的说明文案；`ygo-banlists-v1` 是缓存，**不要**加进 `siteData.ts` 的 `LOCAL_KEYS`。
 
+### 禁卡表预测（`src/views/BanPredictView.vue`、`stores/banPredict.ts`、`lib/banPredictPoster.ts`）
+
+独立页面 `/banpredict`（导航与首页入口「禁卡表预测」）。数据存 localStorage `ygo-ban-predict-v1`（已进 `siteData.LOCAL_KEYS`）：多条预测（环境 OCG/TCG + 标题）、当前选中项、上次使用的环境。四档位定义在 `lib/banPredict.ts`（`PREDICTION_TIERS`：禁止 / 限制 / 准限制 / 无限制），一张卡只能在一个档位，从搜索栏拖入或拖到别的行会自动换位。右侧复用卡组构建的 `searchCards` + `deck-result-*` 样式，点击搜索结果加入当前「点卡加入」档位，拖动不受该档位限制。导出图片复用 canvas 同源卡图方案（`cardImageProxyUrl`），标题 + 四行框，卡图缺失退化占位块；导出弹窗可下载 / 复制到剪贴板。
+
 ### 文本推断（`src/lib/infer.ts`）
 
 只剩启动率要用的部分：`pickEffectSegment()` 从多段效果（①②③）里挑要建模的那一段（优先墓地 / 丢弃触发段），`inferRateOps()` 抽出抽滤算子——看牌库顶 N 张 / 其中拿 M 张 / 其余送墓或除外，抽 N 张，丢 N 张手卡。原来的「卡片 → 时序草稿」推断（`inferTiming` / `autoRuleMoves` / `suggestHandtraps` / `suggestTargets` / `reuseAutoIds`）已随工坊删除。

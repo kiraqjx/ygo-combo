@@ -20,6 +20,7 @@ const BACKUP_KIND = 'ygo-combo-backup'
 /** 参与备份的 localStorage key（白名单，避免把别的东西带出去） */
 export const LOCAL_KEYS = [
   'ygo-deck-builder-v2',
+  'ygo-ban-predict-v1',
   'ygo-infer-handtraps-v1',
   'ygo-combo:custom-cards-v1',
   'ygo-skill-bundles',

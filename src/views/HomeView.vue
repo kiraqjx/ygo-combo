@@ -168,6 +168,18 @@ onUnmounted(() => {
         <span class="home-entry-note">动点 · 废件 · 抽滤</span>
       </RouterLink>
 
+      <RouterLink to="/banpredict" class="home-entry">
+        <span class="home-entry-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="5" y="4" width="14" height="16" rx="1.8" />
+            <path d="M5 9h14M5 14h14" opacity=".55" />
+            <path d="M9 6.5h6" opacity=".55" />
+          </svg>
+        </span>
+        <span class="home-entry-title">禁卡表预测</span>
+        <span class="home-entry-note">禁止 · 限制 · 准限制 · 导出</span>
+      </RouterLink>
+
       <RouterLink to="/duel" class="home-entry">
         <span class="home-entry-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">

@@ -103,6 +103,7 @@ onUnmounted(() => {
         <RouterLink to="/cards">卡牌检索</RouterLink>
         <RouterLink to="/deck">卡组构建</RouterLink>
         <RouterLink to="/rates">启动率</RouterLink>
+        <RouterLink to="/banpredict">禁卡表预测</RouterLink>
         <RouterLink to="/duel">对战区</RouterLink>
         <RouterLink to="/skills">对战分析</RouterLink>
         <RouterLink to="/ai">AI 设置</RouterLink>
